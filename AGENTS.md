@@ -123,8 +123,9 @@ canonical tag `vX.Y.Z`; for example, `create release 0.0.1` creates `v0.0.1`.
 
    The candidate run validates the version sources, runs the frontend and Rust checks,
    builds and validates the Linux DEB, RPM, and AppImage, macOS arm64 and Universal app
-   archives, and the Windows x64 NSIS installer and portable ZIP, then uploads them with a
-   `SHA256SUMS` file as the `release-assets` artifact for 30 days. It then pauses at the
+   archives, and the Windows x64 NSIS installer and portable ZIP. It uploads those bundles,
+   the required `.AppImage.zsync` companion, and the checksum files (including `SHA256SUMS`)
+   as the `release-assets` artifact for 30 days. It then pauses at the
    `approve-and-tag` job, which requires approval of the `release` environment. Monitor it
    until it is waiting for approval and report its URL.
 
