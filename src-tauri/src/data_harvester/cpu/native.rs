@@ -51,10 +51,11 @@ async fn sample(
     }
     let past = std::mem::replace(previous_average_cpu_time, current.average);
     let mut result = Vec::with_capacity(current.cores.len() + usize::from(show_average_cpu));
-    if let (true, Some(average)) = (show_average_cpu, current.average) {
+    if show_average_cpu {
         result.push(CpuData {
             data_type: CpuDataType::Avg,
-            cpu_usage: usage(past, average),
+            // Keep the first slot stable, as for a missing per-core counter.
+            cpu_usage: current.average.map_or(0.0, |average| usage(past, average)),
         });
     }
     for (index, cpu_usage) in update_cpu_history(&current.cores, previous_cpu_times)
@@ -129,6 +130,27 @@ mod tests {
             assert_eq!(result[0].cpu_usage, 30.);
             assert_eq!(result[1].cpu_usage, 30.);
         });
+    }
+
+    #[test]
+    fn missing_average_keeps_the_first_slot_and_valid_core_usage() {
+        let mut cores = vec![(10., 100.), (20., 100.)];
+        let mut average = Some((30., 200.));
+        let result = futures::executor::block_on(sample(true, &mut cores, &mut average, || {
+            Ok(Times {
+                cores: vec![Some((40., 200.)), Some((70., 200.))],
+                average: None,
+            })
+        }))
+        .unwrap();
+        assert_eq!(result.len(), 3);
+        assert!(matches!(result[0].data_type, CpuDataType::Avg));
+        assert!(matches!(result[1].data_type, CpuDataType::Cpu(0)));
+        assert!(matches!(result[2].data_type, CpuDataType::Cpu(1)));
+        assert_eq!(
+            result.iter().map(|cpu| cpu.cpu_usage).collect::<Vec<_>>(),
+            [0., 30., 50.]
+        );
     }
 
     #[test]

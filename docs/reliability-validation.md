@@ -37,7 +37,7 @@ The current repository passes the local checks that do not require another opera
 - `npm run lint`: passes.
 - `npm test`: all 32 frontend and release tests pass.
 - `npm run build`: passes.
-- `cargo test --locked --manifest-path src-tauri/Cargo.toml`: all 49 Rust tests pass on Linux.
+- `cargo test --locked --manifest-path src-tauri/Cargo.toml`: all 57 Rust tests pass on Linux.
 
 The merged reliability and maintenance PRs [#77](https://github.com/ChrisLauinger77/toerings/pull/77) through [#82](https://github.com/ChrisLauinger77/toerings/pull/82) passed the CI matrix in use at the time, which included Ubuntu 22.04 x86_64. The current matrix uses Ubuntu 24.04 x86_64 and retains the macOS arm64, macOS Universal, and Windows x64 targets.
 
@@ -54,19 +54,25 @@ interface failures, Windows disk quotas and zero, small and multiple pagefiles.
 
 Linux and macOS keep the average CPU baseline current while the ring is hidden. On macOS,
 changes in core count reset the summed average and per-core baselines together. Linux uses
-the kernel's independent aggregate. A malformed aggregate leaves valid per-core readings intact.
+the kernel's independent aggregate. A malformed aggregate leaves valid per-core readings intact
+and keeps a zero placeholder in the average slot when the average is enabled.
 
-On macOS, a partial network sample advances only readable interfaces. The network widget marks
-the displayed rates with a warning and the collection status becomes partial. History uses both
-the interface name and index. After a query failure, the last successful counters can be reused
-for up to five seconds, matching the UI freshness window. Removed, replaced or expired interfaces
-start a new baseline. Failed enumeration or failure of every query leaves the sample unavailable
-and history unchanged. A successful empty enumeration clears the history.
+On macOS, network rates use the elapsed time between successful reads for each interface name
+and index, even if a poll runs late. Only interfaces with failed queries have a recovery limit.
+Their counters expire more than five seconds after the last success. Removed, replaced or expired
+interfaces start a new baseline. A partial sample advances the readable counters and warns only
+when a failed interface had a usable baseline. The network tooltip and banner explain that some
+interfaces are missing. Other unavailable sources take priority in the banner.
+
+Failed enumeration leaves the sample unavailable and history unchanged. If every query fails,
+the sample is unavailable and the failed interfaces follow the same expiry rule. A successful
+empty enumeration clears the history.
 
 Windows reports the sum of current pagefile usage and capacity from `K32EnumPageFilesW`, scaled
 by the system page size. A successful enumeration without pagefiles produces zero used and total.
-A failed query leaves swap unavailable without discarding the physical RAM sample. Automated
-tests invoke the callback with synthetic Win32 records and check the stop-on-overflow path.
+If enumeration fails without invoking the callback, a cleared last error or `ERROR_NO_MORE_FILES`
+also yields zero used and total. Other errors leave swap unavailable without discarding the RAM
+sample. Tests cover these statuses, a zero-size record and callback failure on overflow.
 The return value of the native enumeration with no pagefiles still needs verification on Windows.
 
 For native comparisons, keep the same set of mounts and interfaces across builds.
@@ -76,9 +82,10 @@ For native comparisons, keep the same set of mounts and interfaces across builds
 - On both Mac architectures, compare active plus wired pages against `vm_stat`, swap against
   `sysctl vm.swapusage` and cumulative interface counters against `netstat -ib`. Check APFS and
   FAT mounts, low-priority CPU workloads, nonzero swap, VPN transitions and stable Mach resource
-  usage during a long run. With FAT32 and exFAT media attached, compare `mount` output with the
-  collected paths. ToeRings only probes `lifs` mounts that have the local flag and a source
-  beginning with `/dev/disk`. Verify that SSH and cloud mounts using FSKit are excluded.
+  usage during a long run. On macOS 15.4 or newer, compare `mount` output for FSKit-mounted FAT32
+  and exFAT media with the collected paths. Record the source and flags. ToeRings requires a local
+  `lifs` mount and a block device under `/dev`. It accepts a BSD disk name, a device path or a
+  `fat`, `msdos` or `exfat` URL identifying that disk. Verify that SSH and cloud mounts are excluded.
 - On Windows, compare swap with the summed current and allocated sizes from
   `Get-CimInstance Win32_PageFileUsage`. Check a small pagefile, high commit pressure and no pagefile.
   On a host already configured without paging, confirm the query returns no pagefiles, then run
@@ -125,7 +132,13 @@ The build matrix is established and passing; it is no longer an outstanding vali
 4. Verify production CSP permits Tauri IPC, appearance controls, local fonts, charts, and native external-IP lookup. In development verify HMR too. Mounted names containing HTML must remain text. CSP uses inline styles because the current components and charts need dynamic styling; scripts have no unsafe-inline/unsafe-eval allowance.
 5. In an authorized release failure exercise, re-run a failed `publish-release` job after approval, including replacing an already uploaded draft asset. Candidate reruns are rejected before tagging. The mocked regressions validate the rules, but not a deliberately failed live release. Before publication, confirm that the candidate contains the exact asset set defined in [the release script](../.github/scripts/release.cjs), including the `.AppImage.zsync` companion, plus `SHA256SUMS`. Confirm that every listed digest matches and that downstream jobs run after publication. Published releases and old drafts without the source marker are deliberately refused. Adopting such a draft requires explicit review.
 
-For manual frontend testing, run `npm run dev` and open `/tests/browser.html?cpus=128&height=600`. This page uses Tauri's mock transport and never calls the external-IP service. It exposes `fixture.setMode("missing" | "rejected" | "stale" | "ready")`, `fixture.requests()`, and `fixture.stop()` in browser developer tools. Verify recovery, scrolling, escaped tooltip text, and no new polling after unmount. This supplements native testing; it does not simulate a compositor or WebKit/WebView2 IPC.
+For manual frontend testing, run `npm run dev` and open `/tests/browser.html?cpus=128&height=600`.
+This page uses Tauri's mock transport and never calls the external-IP service. In browser developer
+tools, run `fixture.setMode("network-partial")`. Check that the rates remain visible and the banner
+matches the network warning tooltip. Run `fixture.setMode("ready")` and verify that both warnings
+clear on the next poll. The fixture also supports `"missing"`, `"rejected"` and `"stale"` modes,
+`fixture.requests()` and `fixture.stop()`. Verify recovery, scrolling, escaped tooltip text and no
+new polling after unmount. Native compositor behavior and WebKit/WebView2 IPC require separate tests.
 
 ## Deliberately unchanged and remaining limits
 

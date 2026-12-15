@@ -1,5 +1,5 @@
 use super::{capacity, disk, DiskHarvest};
-use std::{io, ptr};
+use std::{io, os::unix::fs::FileTypeExt, ptr};
 
 fn string(field: &[libc::c_char]) -> String {
     let bytes: Vec<_> = field
@@ -13,9 +13,12 @@ fn string(field: &[libc::c_char]) -> String {
 fn physical(fs: &str, flags: u32, source: &str) -> bool {
     // FSKit can present local FAT and exFAT mounts under the generic LIFS type.
     if fs.eq_ignore_ascii_case("lifs") {
-        // A local flag alone also admits cloud and SSH mounts. Reject those
-        // before statvfs can block on a remote server.
-        return flags & libc::MNT_LOCAL as u32 != 0 && source.starts_with("/dev/disk");
+        // A local flag alone also admits cloud and SSH mounts. Resolve only
+        // strict BSD disk identifiers and check the local device before statvfs.
+        return super::lifs::is_local_disk(source, flags & libc::MNT_LOCAL as u32 != 0, |path| {
+            std::fs::symlink_metadata(path)
+                .is_ok_and(|metadata| metadata.file_type().is_block_device())
+        });
     }
     // Preserve the physical filesystem filter, including separate APFS mounts.
     matches!(
@@ -82,7 +85,6 @@ fn includes_apfs_and_excludes_virtual_mounts() {
 #[test]
 fn lifs_requires_a_local_disk_source_before_capacity_lookup() {
     let local = libc::MNT_LOCAL as u32;
-    assert!(physical("lifs", local, "/dev/disk4s1"));
     assert!(!physical("lifs", 0, "/dev/disk4s1"));
     for source in ["user@host:/path", "cloud", "/dev/fuse0", ""] {
         assert!(!physical("lifs", local, source));

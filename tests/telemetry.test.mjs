@@ -8,7 +8,12 @@ import MemWidget from "../src/components/MemWidget.svelte"
 import DiskWidget from "../src/components/DiskWidget.svelte"
 import NetWidget from "../src/components/NetWidget.svelte"
 import { t } from "../src/lib/i18n.ts"
-import { collectionStatus, normalizeData, uniqueDisks } from "../src/lib/telemetry.ts"
+import {
+  collectionStatus,
+  normalizeData,
+  uniqueDisks,
+  updateNetworkData
+} from "../src/lib/telemetry.ts"
 import { startPolling } from "../src/lib/polling.ts"
 
 const missing = {
@@ -68,17 +73,25 @@ test("partial network samples retain readable rates and flag the widget until re
     temperature_sensors: [],
     disks: []
   }
-  for (const partial of [true, false]) {
-    const snapshot = { ...data, network: { rx: 100, tx: 10, partial } }
-    const sample = normalizeData(snapshot)
-    assert.equal(collectionStatus(snapshot), partial ? "partial" : "ready")
-    assert.equal(sample.rx, 100)
-    assert.equal(sample.tx, 10)
-    const networkData = { rx: [sample.rx], tx: [sample.tx], partial: sample.networkPartial }
+  let networkData = { rx: [0], tx: [0], partial: false }
+  // The backend omits the flag after recovery.
+  for (const network of [
+    { rx: 100, tx: 10, partial: true },
+    { rx: 200, tx: 20 }
+  ]) {
+    const partial = network.partial ?? false
+    const snapshot = { ...data, network }
+    assert.equal(collectionStatus(snapshot), partial ? "networkPartial" : "ready")
+    assert.equal(collectionStatus({ ...snapshot, memory: null }), "partial")
+    assert.equal(collectionStatus({ ...snapshot, failed: true }), "stale")
+    networkData = updateNetworkData(networkData, normalizeData(snapshot), 2)
+    assert.equal(networkData.partial, partial)
     const { body } = render(NetWidget, { props: { networkData, hostname: null } })
     assert.equal(body.includes("⚠"), partial)
-    assert.equal(body.includes(get(t)("collection.partial")), partial)
+    assert.equal(body.includes(get(t)("network.partial")), partial)
+    assert.ok(!body.includes(get(t)("collection.partial")))
   }
+  assert.deepEqual(networkData, { rx: [100, 200], tx: [10, 20], partial: false })
 })
 
 test("all widgets render unavailable telemetry without invalid numbers or exceptions", () => {

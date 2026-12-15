@@ -52,6 +52,7 @@ mockIPC(
       if (mode === "rejected") throw new Error("simulated IPC outage")
       return {
         ...(mode === "missing" ? missing : full),
+        ...(mode === "network-partial" ? { network: { ...full.network, partial: true } } : {}),
         sequence: ++sequence,
         failed: false,
         age_ms: mode === "stale" ? 6000 : 0,

@@ -1,3 +1,5 @@
+import { saturatedPush } from "./utils"
+
 export const emptyMemory = (): MemData => ({
   mem_total_in_kib: 0,
   mem_used_in_kib: 0,
@@ -34,11 +36,20 @@ export function normalizeData(data: Data) {
   }
 }
 
-export function collectionStatus(data: Data): "starting" | "stale" | "partial" | "ready" {
+export function updateNetworkData(
+  { rx, tx }: { rx: Array<number | null>; tx: Array<number | null> },
+  sample: ReturnType<typeof normalizeData>,
+  limit: number
+) {
+  saturatedPush(rx, sample.rx, limit)
+  saturatedPush(tx, sample.tx, limit)
+  return { rx, tx, partial: sample.networkPartial }
+}
+
+export function collectionStatus(data: Data) {
   if (data.failed || data.age_ms > 5000) return "stale"
   if (data.sequence === 0) return "starting"
-  if (data.network?.partial) return "partial"
-  return [
+  const missing = [
     data.cpu,
     data.memory,
     data.swap,
@@ -47,8 +58,8 @@ export function collectionStatus(data: Data): "starting" | "stale" | "partial" |
     data.disks,
     data.temperature_sensors
   ].some(value => value === null)
-    ? "partial"
-    : "ready"
+  if (missing) return "partial"
+  return data.network?.partial ? "networkPartial" : "ready"
 }
 
 export function uniqueDisks(disks: DiskData[]): DiskData[] {

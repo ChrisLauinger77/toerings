@@ -25,7 +25,7 @@
   } from "./lib/stores"
   import { saturatedPush } from "./lib/utils"
   import { startPolling } from "./lib/polling"
-  import { normalizeData, collectionStatus } from "./lib/telemetry"
+  import { normalizeData, collectionStatus, updateNetworkData } from "./lib/telemetry"
   import { t } from "./lib/i18n"
   import SummaryWidget from "./components/SummaryWidget.svelte"
   import CPUWidget from "./components/CPUWidget.svelte"
@@ -226,7 +226,7 @@
     })
   )
 
-  let status: "starting" | "stale" | "partial" | "ready" = "starting"
+  let status: ReturnType<typeof collectionStatus> = "starting"
   let lastSequence = 0
   let memoryAvailable = false
   let swapAvailable = false
@@ -262,9 +262,7 @@
     diskData = sample.disks
     saturatedPush(ioData, { read: sample.read, write: sample.write }, graphXLimit)
     ioData = ioData
-    saturatedPush(networkData.rx, sample.rx, graphXLimit)
-    saturatedPush(networkData.tx, sample.tx, graphXLimit)
-    networkData.partial = sample.networkPartial
+    networkData = updateNetworkData(networkData, sample, graphXLimit)
     localIp = data.local_ip
   }
 
@@ -283,7 +281,9 @@
   <main>
     <SummaryWidget {summaryData} onOpenPreferences={() => (preferencesVisible = true)} />
     {#if status !== "ready"}
-      <p class="collection-status" role="status">{$t(`collection.${status}`)}</p>
+      <p class="collection-status" role="status">
+        {$t(status === "networkPartial" ? "network.partial" : `collection.${status}`)}
+      </p>
     {/if}
     <CPUWidget {cpuData} {tempData} {processList} />
     <MemWidget {memData} {processList} {memoryAvailable} {swapAvailable} />

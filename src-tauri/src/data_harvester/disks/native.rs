@@ -1,4 +1,6 @@
 use super::DiskHarvest;
+#[cfg(any(target_os = "macos", test))]
+mod lifs;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]

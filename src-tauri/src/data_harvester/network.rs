@@ -1,6 +1,7 @@
 //! Per-interface byte counters and successful-sample history.
 
 use serde::Serialize;
+use std::time::{Duration, Instant};
 
 cfg_if::cfg_if! {
     if #[cfg(any(target_os = "linux", target_os = "macos"))] {
@@ -24,9 +25,19 @@ pub struct NetworkHarvest {
 // On macOS an interface name can be reused after a VPN reconnect.
 type Interface = (String, Option<u32>);
 
+const RECOVERY_WINDOW: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy)]
+struct Baseline {
+    rx: u64,
+    tx: u64,
+    at: Instant,
+    missed: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct NetworkHistory {
-    interfaces: std::collections::HashMap<Interface, (u64, u64, std::time::Instant)>,
+    interfaces: std::collections::HashMap<Interface, Baseline>,
 }
 
 impl NetworkHistory {
@@ -34,10 +45,12 @@ impl NetworkHistory {
     pub fn sample(
         &mut self,
         counters: impl IntoIterator<Item = (String, u64, u64)>,
-        now: std::time::Instant,
+        now: Instant,
     ) -> NetworkHarvest {
         self.sample_readings(
-            counters.into_iter().map(|(name, rx, tx)| ((name, None), Some((rx, tx)))),
+            counters
+                .into_iter()
+                .map(|(name, rx, tx)| ((name, None), Some((rx, tx)))),
             now,
         )
     }
@@ -45,31 +58,48 @@ impl NetworkHistory {
     fn sample_readings(
         &mut self,
         counters: impl IntoIterator<Item = (Interface, Option<(u64, u64)>)>,
-        now: std::time::Instant,
+        now: Instant,
     ) -> NetworkHarvest {
         use super::rates::bytes_per_second;
         let mut next = std::collections::HashMap::new();
         let mut data = NetworkHarvest::default();
         for (interface, reading) in counters {
-            // Bound macOS recovery to the UI's five-second freshness window, even
-            // when no queries succeeded during the intervening polls.
-            let previous = self.interfaces.get(&interface).filter(|(_, _, at)| {
-                interface.1.is_none()
-                    || now.saturating_duration_since(*at) <= std::time::Duration::from_secs(5)
+            // A delayed poll is still a valid rate interval. Only expire a baseline
+            // that survived a failed query, measured from its last successful read.
+            let previous = self.interfaces.get(&interface).filter(|baseline| {
+                !baseline.missed || now.saturating_duration_since(baseline.at) <= RECOVERY_WINDOW
             });
             let Some((rx, tx)) = reading else {
-                data.partial = true;
-                if let Some(previous) = previous {
-                    next.insert(interface, *previous);
+                if let Some(&baseline) = previous {
+                    data.partial = true;
+                    next.insert(
+                        interface,
+                        Baseline {
+                            missed: true,
+                            ..baseline
+                        },
+                    );
                 }
                 continue;
             };
-            if let Some(&(previous_rx, previous_tx, previous_time)) = previous {
-                let elapsed = now.saturating_duration_since(previous_time);
-                data.rx = data.rx.saturating_add(bytes_per_second(rx.saturating_sub(previous_rx), elapsed));
-                data.tx = data.tx.saturating_add(bytes_per_second(tx.saturating_sub(previous_tx), elapsed));
+            if let Some(baseline) = previous {
+                let elapsed = now.saturating_duration_since(baseline.at);
+                data.rx = data
+                    .rx
+                    .saturating_add(bytes_per_second(rx.saturating_sub(baseline.rx), elapsed));
+                data.tx = data
+                    .tx
+                    .saturating_add(bytes_per_second(tx.saturating_sub(baseline.tx), elapsed));
             }
-            next.insert(interface, (rx, tx, now));
+            next.insert(
+                interface,
+                Baseline {
+                    rx,
+                    tx,
+                    at: now,
+                    missed: false,
+                },
+            );
         }
         self.interfaces = next;
         data
@@ -79,8 +109,9 @@ impl NetworkHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
-    fn counter(name: &str, bytes: u64) -> (String, u64, u64) { (name.into(), bytes, bytes) }
+    fn counter(name: &str, bytes: u64) -> (String, u64, u64) {
+        (name.into(), bytes, bytes)
+    }
 
     #[test]
     fn samples_bytes_with_per_interface_baselines() {
@@ -89,9 +120,12 @@ mod tests {
         assert_eq!(history.sample([counter("a", 100)], now).rx, 0);
         let sample = history.sample([counter("a", 1_048_676)], now + Duration::from_secs(1));
         assert_eq!((sample.rx, sample.tx), (1_048_576, 1_048_576));
-        assert_eq!(serde_json::to_value(&sample).unwrap(), serde_json::json!({
-            "rx": 1_048_576, "tx": 1_048_576,
-        }));
+        assert_eq!(
+            serde_json::to_value(&sample).unwrap(),
+            serde_json::json!({
+                "rx": 1_048_576, "tx": 1_048_576,
+            })
+        );
         // Raw counters and sample times must survive removal of exported totals.
         let sample = history.sample([counter("a", 2_097_252)], now + Duration::from_millis(1500));
         assert_eq!((sample.rx, sample.tx), (2_097_152, 2_097_152));
@@ -103,7 +137,10 @@ mod tests {
         let now = Instant::now();
         history.sample([counter("a", 100)], now);
         // The new interface has no baseline, so only a contributes to this rate.
-        let sample = history.sample([counter("a", 400), counter("b", 90000)], now + Duration::from_secs(3));
+        let sample = history.sample(
+            [counter("a", 400), counter("b", 90000)],
+            now + Duration::from_secs(3),
+        );
         assert_eq!(sample.rx, 100);
         let sample = history.sample([counter("a", 500)], now + Duration::from_secs(4));
         assert_eq!(sample.rx, 100);

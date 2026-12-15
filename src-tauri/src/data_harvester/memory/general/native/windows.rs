@@ -1,6 +1,9 @@
 use super::Reading;
 use std::io;
-use windows_sys::Win32::System::ProcessStatus::ENUM_PAGE_FILE_INFORMATION;
+use windows_sys::Win32::{
+    Foundation::{ERROR_NO_MORE_FILES, ERROR_SUCCESS},
+    System::ProcessStatus::ENUM_PAGE_FILE_INFORMATION,
+};
 
 #[cfg(target_os = "windows")]
 pub(super) fn read() -> (Reading, Reading) {
@@ -26,6 +29,7 @@ fn ram() -> Reading {
 
 #[derive(Default)]
 struct Pages {
+    seen_record: bool,
     total: u64,
     used: u64,
 }
@@ -36,6 +40,7 @@ impl Pages {
             return None;
         }
         *self = Self {
+            seen_record: true,
             total: self.total.checked_add(total)?,
             used: self.used.checked_add(used)?,
         };
@@ -76,23 +81,39 @@ unsafe extern "system" fn accumulate(
     1
 }
 
-#[cfg(target_os = "windows")]
-fn pagefiles() -> Reading {
-    use windows_sys::Win32::System::{
-        ProcessStatus::K32EnumPageFilesW,
-        SystemInformation::{GetSystemInfo, SYSTEM_INFO},
-    };
-
-    let mut pages = Some(Pages::default());
-    let ok = unsafe { K32EnumPageFilesW(Some(accumulate), std::ptr::from_mut(&mut pages).cast()) };
+fn finish_enumeration(pages: Option<Pages>, failure: Option<u32>, page_bytes: u32) -> Reading {
+    // Invalid records stop the callback and must never look like an empty enumeration.
     let pages = pages
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid pagefile counters"))?;
-    if ok == 0 {
-        return Err(io::Error::last_os_error());
+    if let Some(code) = failure {
+        if !pages.seen_record && matches!(code, ERROR_SUCCESS | ERROR_NO_MORE_FILES) {
+            return Ok((0, 0));
+        }
+        return Err(io::Error::from_raw_os_error(code as i32));
     }
+    pages.kib(page_bytes)
+}
+
+#[cfg(target_os = "windows")]
+fn pagefiles() -> Reading {
+    use windows_sys::Win32::{
+        Foundation::{GetLastError, SetLastError},
+        System::{
+            ProcessStatus::K32EnumPageFilesW,
+            SystemInformation::{GetSystemInfo, SYSTEM_INFO},
+        },
+    };
+
     let mut system = SYSTEM_INFO::default();
     unsafe { GetSystemInfo(&mut system) };
-    pages.kib(system.dwPageSize)
+    let mut pages = Some(Pages::default());
+    // Clear stale thread state and capture the error before any other API call.
+    let failure = unsafe {
+        SetLastError(ERROR_SUCCESS);
+        let ok = K32EnumPageFilesW(Some(accumulate), std::ptr::from_mut(&mut pages).cast());
+        (ok == 0).then(|| GetLastError())
+    };
+    finish_enumeration(pages, failure, system.dwPageSize)
 }
 
 #[cfg(test)]
@@ -126,6 +147,7 @@ fn callback_sums_current_usage_across_pagefiles_in_kib() {
 #[test]
 fn callback_stops_and_discards_partial_totals_on_error() {
     let mut pages = Some(Pages {
+        seen_record: true,
         total: u64::MAX,
         used: 0,
     });
@@ -134,6 +156,26 @@ fn callback_stops_and_discards_partial_totals_on_error() {
     let mut pages = Some(Pages::default());
     assert_eq!(invoke_callback(&mut pages, 1, 2), 0);
     assert!(pages.is_none());
+}
+
+#[test]
+fn empty_enumeration_fallback_requires_no_callback_and_a_known_status() {
+    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+
+    for code in [ERROR_SUCCESS, ERROR_NO_MORE_FILES] {
+        assert_eq!(
+            finish_enumeration(Some(Pages::default()), Some(code), 4096).unwrap(),
+            (0, 0)
+        );
+        // A zero-size record still proves that the callback ran.
+        let mut pages = Some(Pages::default());
+        assert_eq!(invoke_callback(&mut pages, 0, 0), 1);
+        assert!(finish_enumeration(pages, Some(code), 4096).is_err());
+        assert!(finish_enumeration(None, Some(code), 4096).is_err());
+    }
+    let err =
+        finish_enumeration(Some(Pages::default()), Some(ERROR_ACCESS_DENIED), 4096).unwrap_err();
+    assert_eq!(err.raw_os_error(), Some(ERROR_ACCESS_DENIED as i32));
 }
 
 #[test]

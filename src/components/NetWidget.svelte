@@ -44,7 +44,7 @@
       <h2>
         {$t("network.title")}
         {#if networkData.partial}
-          <span role="img" aria-label={$t("collection.partial")} title={$t("collection.partial")}>
+          <span role="img" aria-label={$t("network.partial")} title={$t("network.partial")}>
             ⚠
           </span>
         {/if}

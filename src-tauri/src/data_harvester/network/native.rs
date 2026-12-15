@@ -82,13 +82,15 @@ fn sample_interfaces(
             }
         }
     }
+    // Record missed queries even if all failed, without advancing their counters.
+    let sample = history.sample_readings(readings, now);
     // A genuinely empty enumeration is valid. An unreadable one is not.
     if !any_success {
         if let Some(err) = failure {
             return Err(err);
         }
     }
-    Ok(history.sample_readings(readings, now))
+    Ok(sample)
 }
 
 #[cfg(test)]
@@ -131,7 +133,7 @@ mod tests {
     }
 
     #[test]
-    fn total_failure_is_unavailable_and_does_not_commit_history() {
+    fn total_failure_is_unavailable_and_preserves_recent_counters() {
         let mut history = NetworkHistory::default();
         let now = Instant::now();
         let entries = [("en0".into(), 1), ("en1".into(), 2)];
@@ -157,6 +159,96 @@ mod tests {
         )
         .unwrap();
         assert!(history.interfaces.is_empty());
+    }
+
+    #[test]
+    fn slow_successful_polls_use_the_full_elapsed_interval() {
+        let mut history = NetworkHistory::default();
+        let start = Instant::now();
+        let entries = [("en0".into(), 1)];
+        sample_interfaces(&mut history, start, entries.clone(), |_| Ok((10, 20))).unwrap();
+        let sample = sample_interfaces(
+            &mut history,
+            start + Duration::from_secs(30),
+            entries,
+            |_| Ok((3010, 6020)),
+        )
+        .unwrap();
+        assert_eq!((sample.rx, sample.tx, sample.partial), (100, 200, false));
+    }
+
+    #[test]
+    fn never_readable_interface_does_not_produce_a_warning() {
+        let mut history = NetworkHistory::default();
+        let start = Instant::now();
+        for sec in 0..=8 {
+            let sample = sample_interfaces(
+                &mut history,
+                start + Duration::from_secs(sec),
+                [("en0".into(), 1), ("utun0".into(), 2)],
+                |index| match index {
+                    1 => Ok((100 * sec, 0)),
+                    _ => Err(io::Error::from_raw_os_error(libc::ENXIO)),
+                },
+            )
+            .unwrap();
+            assert!(!sample.partial);
+            assert_eq!(sample.rx, if sec == 0 { 0 } else { 100 });
+        }
+    }
+
+    #[test]
+    fn only_the_failed_interface_expires_after_five_seconds() {
+        let start = Instant::now();
+        let entries = [("en0".into(), 1), ("utun0".into(), 2)];
+        for (elapsed, expected) in [
+            (Duration::from_secs(5), 300),
+            (Duration::from_secs(5) + Duration::from_nanos(1), 100),
+        ] {
+            let mut history = NetworkHistory::default();
+            sample_interfaces(&mut history, start, entries.clone(), |_| Ok((0, 0))).unwrap();
+            let partial = sample_interfaces(
+                &mut history,
+                start + Duration::from_secs(1),
+                entries.clone(),
+                |index| match index {
+                    1 => Ok((100, 0)),
+                    _ => Err(io::ErrorKind::PermissionDenied.into()),
+                },
+            )
+            .unwrap();
+            assert!(partial.partial);
+            let recovered =
+                sample_interfaces(&mut history, start + elapsed, entries.clone(), |index| {
+                    // 401 bytes over just over four seconds still truncates to 100 B/s.
+                    Ok((if index == 1 { 501 } else { 1000 }, 0))
+                })
+                .unwrap();
+            assert_eq!((recovered.rx, recovered.partial), (expected, false));
+        }
+    }
+
+    #[test]
+    fn repeated_partial_failures_drop_the_old_baseline_and_warning() {
+        let mut history = NetworkHistory::default();
+        let start = Instant::now();
+        let entries = [("en0".into(), 1), ("utun0".into(), 2)];
+        sample_interfaces(&mut history, start, entries.clone(), |_| Ok((0, 0))).unwrap();
+        for sec in 1..=7 {
+            let sample = sample_interfaces(
+                &mut history,
+                start + Duration::from_secs(sec),
+                entries.clone(),
+                |index| match index {
+                    1 => Ok((100 * sec, 0)),
+                    _ => Err(io::ErrorKind::PermissionDenied.into()),
+                },
+            )
+            .unwrap();
+            assert_eq!(sample.rx, 100);
+            assert_eq!(sample.partial, sec <= 5);
+        }
+        assert_eq!(history.interfaces.len(), 1);
     }
 
     #[test]
