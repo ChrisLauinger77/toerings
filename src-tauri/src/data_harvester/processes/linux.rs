@@ -37,13 +37,7 @@ fn calculate_idle_values(line: &str) -> error::Result<Point> {
     if values.next() != Some("cpu") {
         return Err(ToeError::QueryError("Missing aggregate CPU label".into()));
     }
-    let counters = values.take(8).map(str::parse::<u64>).collect::<Result<Vec<_>, _>>()?;
-    if counters.len() < 4 {
-        return Err(ToeError::QueryError("Incomplete CPU counters".into()));
-    }
-    let get = |index| counters.get(index).copied().unwrap_or(0) as f64;
-    // Guest time is already included in user/nice; steal must remain in the total.
-    Ok((get(3) + get(4), get(0) + get(1) + get(2) + get(5) + get(6) + get(7)))
+    crate::data_harvester::cpu::parse_ticks(values)
 }
 
 struct CpuUsage {

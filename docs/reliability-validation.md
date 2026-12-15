@@ -20,7 +20,7 @@ These findings were confirmed during the reliability work in PR #77. The table r
 | P2       | Network bits are displayed as bytes; subtracting aggregate interface counters creates spikes or masks traffic during adapter changes.                                                    | `network.rs` and its platform collectors: byte units and per-interface successful-sample baselines. Tests cover units, delayed samples, additions, removals, and resets.                                                                                                                                                                                                                    |
 | P2       | Linux truncates I/O intervals to whole seconds; sysinfo interval totals are exposed as per-second rates. PID reuse or missing I/O readings contaminate baselines.                        | `rates.rs`, process collectors: fractional elapsed time, Linux start-time identity, reset/missing-baseline handling. Native tests cover counter rollback, identity changes, unavailable readings, and fractional intervals.                                                                                                                                                                 |
 | P2       | `/proc/stat` parsing treats the `cpu` prefix as the first counter.                                                                                                                       | `processes/linux.rs`: validate and consume the label, parse actual counter columns, retain steal and avoid double-counting guest time. Fixtures use real line shape, including malformed input.                                                                                                                                                                                             |
-| P2       | Positional zip truncates CPU histories permanently after topology changes; large ring stacks produce invalid radii.                                                                      | `cpu/heim.rs`, `ArcStack.svelte`, `lib/utils.ts`: resize/rebaseline history on topology changes, scale geometry only when needed. Tests cover shrink/grow, missing counters, resets, and 1–128 CPUs.                                                                                                                                                                                        |
+| P2       | Positional zip truncates CPU histories permanently after topology changes; large ring stacks produce invalid radii.                                                                      | `cpu/native.rs`, `ArcStack.svelte`, `lib/utils.ts`: resize/rebaseline history on topology changes, scale geometry only when needed. Tests cover shrink/grow, missing counters, resets, and 1–128 CPUs.                                                                                                                                                                                        |
 | P2       | A missing, malformed, or disappearing Linux sensor invalidates valid peers; missing hwmon can suppress thermal fallback.                                                                 | `temperature/linux.rs`: isolate optional device metadata and individual read failures, reject nonfinite values, preserve valid peers and thermal fallback. Three filesystem-fixture tests also preserve sleeping-device semantics.                                                                                                                                                          |
 | P2       | macOS `ps` fallback can fail the whole process list, parse rows incorrectly, or block collection indefinitely.                                                                           | `processes/macos.rs`, `macos_freebsd.rs`, `ps.rs`, `utils/process.rs`: skip an empty fallback, use the absolute utility path and fixed locale, enforce timeout/output limits and child reaping, validate rows independently, and retain primary results on failure. Parser/subprocess tests run across CI, and macOS verifies that the fallback reads a live process. The former custom `kinfo_proc` ABI fallback was removed with unused parent-PID telemetry. |
 | P2       | Deduplicating disks by used capacity hides unrelated volumes.                                                                                                                            | `lib/telemetry.ts`: identity uses device and mount point; capacity changes do not affect identity. Regression keeps equal-capacity volumes distinct.                                                                                                                                                                                                                                        |
@@ -37,13 +37,31 @@ The current repository passes the local checks that do not require another opera
 - `npm run lint`: passes.
 - `npm test`: all 31 frontend and release tests pass.
 - `npm run build`: passes.
-- `cargo test --locked --manifest-path src-tauri/Cargo.toml`: all 34 Rust tests pass on Linux.
+- `cargo test --locked --manifest-path src-tauri/Cargo.toml`: all 40 Rust tests pass on Linux.
 
 The merged reliability and maintenance PRs [#77](https://github.com/ChrisLauinger77/toerings/pull/77) through [#82](https://github.com/ChrisLauinger77/toerings/pull/82) passed the CI matrix in use at the time, which included Ubuntu 22.04 x86_64. The current matrix uses Ubuntu 24.04 x86_64 and retains the macOS arm64, macOS Universal, and Windows x64 targets.
 
 Each matrix job performs a clean `npm ci`, the frontend checks/tests/build, locked Rust tests, and a locked Tauri build. Linux repacks the AppImage, generates its `.AppImage.zsync` companion, inspects the Debian, RPM, and AppImage bundles, and smoke-tests the Debian and AppImage under Xvfb. macOS verifies the strict ad-hoc app signature, and Windows performs a ten-second executable startup smoke test and creates the NSIS and portable bundles.
 
 These checks establish compilation, unit/regression behavior, package structure, signatures where configured, and limited startup survival. They do not claim interactive GUI behavior, native menu appearance, compositor-specific behavior, suspend/resume recovery, or long-running telemetry correctness.
+
+## Native collector migration
+
+The native collector smoke test reads the running host during the Rust suite. It checks RAM and
+disk enumeration on all three supported desktop platforms, plus CPU, swap and the first network
+sample on Linux and macOS. A Linux container may expose only virtual mounts. Windows commit limits
+can prevent estimating swap, so the Windows arithmetic tests use fixed inputs.
+
+For native comparisons, keep the same set of mounts and interfaces across builds.
+
+- Linux uses `/proc/stat`, `/proc/net/dev` and `/proc/meminfo`. Check CPU hotplug, a disappearing
+  interface and an encrypted disk. Reserved filesystem blocks must stay out of used space.
+- On both Mac architectures, compare active plus wired pages against `vm_stat`, swap against
+  `sysctl vm.swapusage` and cumulative interface counters against `netstat -ib`. Check APFS
+  mounts, nonzero swap, VPN transitions and stable Mach resource usage during a long run.
+- On Windows, check physical RAM and the commit-based swap estimate with and without a pagefile.
+  Check drive letters and volume GUIDs with removable media, empty optical drives and disk quotas.
+  If volume-wide free space exceeds the caller's total, use caller-available space for the calculation.
 
 ## Linux X11 startup follow-up
 

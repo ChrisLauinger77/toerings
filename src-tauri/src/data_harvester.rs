@@ -26,6 +26,8 @@ pub mod nvidia;
 
 #[cfg(feature = "battery")]
 pub mod batteries;
+#[cfg(target_os = "macos")]
+mod macos;
 pub mod cpu;
 pub mod disks;
 pub mod memory;
@@ -263,14 +265,11 @@ impl DataCollector {
         if let Ok(mut process_list) = {
             #[cfg(target_os = "linux")]
             {
-                // Must do this here since we otherwise have to make `get_process_data` async.
                 use self::processes::CpuUsageStrategy;
 
-                let normalize_cpu = if self.unnormalized_cpu {
-                    heim::cpu::logical_count()
-                        .await
-                        .map(|v| CpuUsageStrategy::NonNormalized(v as f64))
-                        .unwrap_or(CpuUsageStrategy::Normalized)
+                // The history contains one entry per logical CPU, excluding the average.
+                let normalize_cpu = if self.unnormalized_cpu && self.data.cpu.is_some() {
+                    CpuUsageStrategy::NonNormalized(self.previous_cpu_times.len() as f64)
                 } else {
                     CpuUsageStrategy::Normalized
                 };
@@ -404,4 +403,44 @@ where
         .and_then(|map| map.remove(key))
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "key not found"))
         .and_then(|val| serde_json::from_value(val).map_err(|err| err.into()))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[test]
+fn native_collectors_read_the_running_host() {
+    futures::executor::block_on(async {
+        #[cfg(not(target_os = "windows"))]
+        {
+            let cpus = cpu::get_cpu_data_list(true, &mut Vec::new(), &mut None)
+                .await
+                .unwrap();
+            assert!(matches!(cpus[0].data_type, cpu::CpuDataType::Avg));
+            assert!(cpus.len() > 1);
+            assert!(cpus.iter().all(|cpu| (0.0..=100.0).contains(&cpu.cpu_usage)));
+            let mut history = network::NetworkHistory::default();
+            let first = network::get_network_data(&mut history)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!((first.rx, first.tx), (0, 0));
+        }
+
+        let memory = memory::get_mem_data().await;
+        assert!(memory.ram.unwrap().unwrap().mem_total_in_kib > 0);
+        // Windows process commit limits can prevent estimating swap.
+        #[cfg(not(target_os = "windows"))]
+        {
+            let swap = memory.swap.unwrap().unwrap();
+            assert!(swap.mem_used_in_kib <= swap.mem_total_in_kib);
+        }
+
+        let mounts = disks::get_disk_usage().await.unwrap().unwrap();
+        // Containerized Linux may only expose virtual filesystems.
+        #[cfg(not(target_os = "linux"))]
+        assert!(mounts.iter().any(|disk| disk.total_space.is_some_and(|size| size > 0)));
+        for disk in mounts {
+            assert!(!disk.mount_point.is_empty());
+            assert!(disk.used_space <= disk.total_space);
+        }
+    });
 }

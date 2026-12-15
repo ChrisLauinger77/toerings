@@ -1,108 +1,40 @@
-//! Data collection for memory via heim.
-
-use crate::data_harvester::memory::{MemCollect, MemHarvest};
+use super::{MemCollect, MemHarvest};
+use std::io;
 
 #[cfg(any(target_os = "linux", test))]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(any(target_os = "windows", test))]
+mod windows;
+
+type Reading = io::Result<(u64, u64)>;
+
+fn sample(reading: Reading) -> crate::error::Result<Option<MemHarvest>> {
+    let (mem_total_in_kib, mem_used_in_kib) = reading?;
+    Ok(Some(MemHarvest {
+        mem_total_in_kib,
+        mem_used_in_kib,
+        use_percent: (mem_total_in_kib != 0)
+            .then(|| mem_used_in_kib as f64 / mem_total_in_kib as f64 * 100.0),
+    }))
+}
 
 pub async fn get_mem_data() -> MemCollect {
+    #[cfg(target_os = "linux")]
+    let (ram, swap) = linux::read_meminfo(std::path::Path::new("/proc/meminfo")).await;
+    #[cfg(target_os = "macos")]
+    let (ram, swap) = (macos::ram(), macos::swap());
+    #[cfg(target_os = "windows")]
+    let (ram, swap) = windows::read();
     MemCollect {
-        ram: get_ram_data().await,
-        swap: get_swap_data().await,
+        ram: sample(ram),
+        swap: sample(swap),
         #[cfg(feature = "zfs")]
         arc: get_arc_data().await,
         #[cfg(feature = "gpu")]
         gpus: get_gpu_data().await,
     }
-}
-
-pub async fn get_ram_data() -> crate::utils::error::Result<Option<MemHarvest>> {
-    let (mem_total_in_kib, mem_used_in_kib) = {
-        #[cfg(target_os = "linux")]
-        {
-            linux::read_meminfo(std::path::Path::new("/proc/meminfo")).await?
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let memory = heim::memory::memory().await?;
-
-            use heim::memory::os::macos::MemoryExt;
-            use heim::units::information::kibibyte;
-            (
-                memory.total().get::<kibibyte>(),
-                memory.active().get::<kibibyte>() + memory.wire().get::<kibibyte>(),
-            )
-        }
-        #[cfg(target_os = "windows")]
-        {
-            let memory = heim::memory::memory().await?;
-
-            use heim::units::information::kibibyte;
-            let mem_total_in_kib = memory.total().get::<kibibyte>();
-            (
-                mem_total_in_kib,
-                mem_total_in_kib - memory.available().get::<kibibyte>(),
-            )
-        }
-        #[cfg(target_os = "freebsd")]
-        {
-            let mut s = System::new();
-            s.refresh_memory();
-            (s.total_memory(), s.used_memory())
-        }
-    };
-
-    Ok(Some(MemHarvest {
-        mem_total_in_kib,
-        mem_used_in_kib,
-        use_percent: if mem_total_in_kib == 0 {
-            None
-        } else {
-            Some(mem_used_in_kib as f64 / mem_total_in_kib as f64 * 100.0)
-        },
-    }))
-}
-
-pub async fn get_swap_data() -> crate::utils::error::Result<Option<MemHarvest>> {
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    let memory = heim::memory::swap().await?;
-    #[cfg(target_os = "freebsd")]
-    let mut memory = System::new();
-
-    let (mem_total_in_kib, mem_used_in_kib) = {
-        #[cfg(target_os = "linux")]
-        {
-            // Similar story to above - heim parses this information incorrectly as far as I can tell, so kilobytes = kibibytes here.
-            use heim::units::information::kilobyte;
-            (
-                memory.total().get::<kilobyte>(),
-                memory.used().get::<kilobyte>(),
-            )
-        }
-        #[cfg(any(target_os = "windows", target_os = "macos"))]
-        {
-            use heim::units::information::kibibyte;
-            (
-                memory.total().get::<kibibyte>(),
-                memory.used().get::<kibibyte>(),
-            )
-        }
-        #[cfg(target_os = "freebsd")]
-        {
-            memory.refresh_memory();
-            (memory.total_swap(), memory.used_swap())
-        }
-    };
-
-    Ok(Some(MemHarvest {
-        mem_total_in_kib,
-        mem_used_in_kib,
-        use_percent: if mem_total_in_kib == 0 {
-            None
-        } else {
-            Some(mem_used_in_kib as f64 / mem_total_in_kib as f64 * 100.0)
-        },
-    }))
 }
 
 #[cfg(feature = "zfs")]

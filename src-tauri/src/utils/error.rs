@@ -14,9 +14,6 @@ pub enum ToeError {
     /// An error when there is an IO exception.
     #[error("IO exception, {0}")]
     InvalidIo(String),
-    /// An error when the heim library encounters a problem.
-    #[error("Error caused by Heim, {0}")]
-    InvalidHeim(String),
     /// An error to represent generic errors.
     #[error("Error, {0}")]
     GenericError(String),
@@ -35,13 +32,6 @@ pub enum ToeError {
 impl From<std::io::Error> for ToeError {
     fn from(err: std::io::Error) -> Self {
         ToeError::InvalidIo(err.to_string())
-    }
-}
-
-#[cfg(not(target_os = "freebsd"))]
-impl From<heim::Error> for ToeError {
-    fn from(err: heim::Error) -> Self {
-        ToeError::InvalidHeim(err.to_string())
     }
 }
 
