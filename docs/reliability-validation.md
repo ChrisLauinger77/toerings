@@ -37,7 +37,7 @@ The current repository passes the local checks that do not require another opera
 - `npm run lint`: passes.
 - `npm test`: all 34 frontend and release tests pass.
 - `npm run build`: passes.
-- `cargo test --locked --manifest-path src-tauri/Cargo.toml`: all 64 Rust tests pass on Linux.
+- `cargo test --locked --manifest-path src-tauri/Cargo.toml`: all 65 Rust tests pass on Linux.
 
 The merged reliability and maintenance PRs [#77](https://github.com/ChrisLauinger77/toerings/pull/77) through [#82](https://github.com/ChrisLauinger77/toerings/pull/82) passed the CI matrix in use at the time, which included Ubuntu 22.04 x86_64. The current matrix uses Ubuntu 24.04 x86_64 and retains the macOS arm64, macOS Universal, and Windows x64 targets.
 
@@ -68,12 +68,13 @@ and index, even if a poll runs late. Only interfaces with failed queries have a 
 Counters remain usable through five seconds after the first failed query, even after a long
 pause before that failure. Repeated failures do not extend the window. Removed, replaced or
 expired interfaces start a new baseline. A partial sample advances the readable counters.
-An interface can disappear between enumeration and the counter query. In a partial sample,
-`ENOENT` and `ENXIO` trigger a warning only if that interface name and index still have a
-usable baseline. Other query errors always warn, even without a baseline. Other unavailable
-sources take priority in the banner.
+An interface can disappear between enumeration and the counter query. When the only failures
+are `ENOENT` or `ENXIO` on interfaces without usable counters, ToeRings checks the list once
+more. It suppresses the warning only if the refreshed list omits every affected name and index
+pair. A failed recheck or a still-listed interface keeps the warning visible, including on the
+first poll and after counter expiry. Other unavailable sources take priority in the banner.
 
-Failed enumeration leaves the sample unavailable and history unchanged. If every query fails,
+Failed initial enumeration leaves the sample unavailable and history unchanged. If every query fails,
 the sample is unavailable and the failed interfaces follow the same expiry rule. A successful
 empty enumeration clears the history.
 
