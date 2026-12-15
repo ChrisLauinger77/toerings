@@ -22,18 +22,18 @@ pub(super) fn read() -> (Reading, Reading) {
 }
 
 fn readings(total: u64, available: u64, limit: u64, headroom: u64) -> (Reading, Reading) {
-    let difference = |a: u64, b| {
-        a.checked_sub(b).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "Inconsistent memory counters")
-        })
-    };
-    let ram = difference(total / 1024, available / 1024).map(|used| (total / 1024, used));
-    // Preserve the existing estimate based on commit headroom beyond RAM.
-    let swap = difference(limit, total).and_then(|capacity| {
-        let free = difference(headroom, available)?;
-        Ok((capacity / 1024, capacity.saturating_sub(free) / 1024))
-    });
-    (ram, swap)
+    let ram = (total / 1024)
+        .checked_sub(available / 1024)
+        .map(|used| (total / 1024, used))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Inconsistent memory counters"));
+    // A disabled pagefile can leave the commit limit below physical RAM.
+    // Under heavy commit pressure the remaining headroom can also fall below available RAM.
+    let capacity = limit.saturating_sub(total);
+    let free = headroom.saturating_sub(available);
+    (
+        ram,
+        Ok((capacity / 1024, capacity.saturating_sub(free) / 1024)),
+    )
 }
 
 #[test]
@@ -41,8 +41,15 @@ fn estimates_commit_beyond_physical_memory_without_wrapping() {
     let (ram, swap) = readings(16384, 4096, 24576, 10240);
     assert_eq!(ram.unwrap(), (16, 12));
     assert_eq!(swap.unwrap(), (8, 2));
-    assert_eq!(readings(16384, 4096, 16384, 5120).1.unwrap(), (0, 0));
+}
+
+#[test]
+fn disabled_pagefile_and_exhausted_commit_headroom_are_valid_samples() {
+    for limit in [12288, 16384] {
+        assert_eq!(readings(16384, 4096, limit, 5120).1.unwrap(), (0, 0));
+    }
     let (ram, swap) = readings(16384, 4096, 24576, 3072);
-    assert!(ram.is_ok() && swap.is_err());
-    assert!(readings(16384, 4096, 12288, 5120).1.is_err());
+    assert_eq!(ram.unwrap(), (16, 12));
+    assert_eq!(swap.unwrap(), (8, 8));
+    assert_eq!(readings(16384, 4096, 24576, 16384).1.unwrap(), (8, 0));
 }

@@ -33,6 +33,21 @@ fn disk(name: String, mount_point: String, capacity: Option<(u64, u64, u64)>) ->
     disk
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn windows_capacity(total: u64, free: u64, available: u64) -> (u64, u64, u64) {
+    // GetDiskFreeSpaceExW returns a caller-specific total and a volume-wide free count.
+    let usable = available.min(free);
+    (total, usable, usable)
+}
+
+#[test]
+fn windows_quota_limits_both_free_and_used_space() {
+    let d = disk("dev".into(), "C:".into(), Some(windows_capacity(10, 5, 1)));
+    assert_eq!((d.used_space, d.free_space), (Some(9), Some(1)));
+    assert_eq!(windows_capacity(10, 14, 3), (10, 3, 3));
+    assert_eq!(windows_capacity(10, 5, 5), (10, 5, 5));
+}
+
 #[cfg(unix)]
 fn capacity(path: &str) -> Option<(u64, u64, u64)> {
     let path = std::ffi::CString::new(path).ok()?;

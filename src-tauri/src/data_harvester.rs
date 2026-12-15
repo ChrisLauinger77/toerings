@@ -427,12 +427,8 @@ fn native_collectors_read_the_running_host() {
 
         let memory = memory::get_mem_data().await;
         assert!(memory.ram.unwrap().unwrap().mem_total_in_kib > 0);
-        // Windows process commit limits can prevent estimating swap.
-        #[cfg(not(target_os = "windows"))]
-        {
-            let swap = memory.swap.unwrap().unwrap();
-            assert!(swap.mem_used_in_kib <= swap.mem_total_in_kib);
-        }
+        let swap = memory.swap.unwrap().unwrap();
+        assert!(swap.mem_used_in_kib <= swap.mem_total_in_kib);
 
         let mounts = disks::get_disk_usage().await.unwrap().unwrap();
         // Containerized Linux may only expose virtual filesystems.

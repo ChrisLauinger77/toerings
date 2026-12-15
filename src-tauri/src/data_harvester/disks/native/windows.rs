@@ -1,14 +1,33 @@
-use super::{disk, DiskHarvest};
+use super::{disk, windows_capacity, DiskHarvest};
 use std::{io, ptr::null_mut};
 use windows_sys::Win32::{
     Storage::FileSystem::{
         GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDriveStringsW, GetVolumeInformationW,
         GetVolumeNameForVolumeMountPointW,
     },
+    System::Diagnostics::Debug::{GetThreadErrorMode, SetThreadErrorMode, SEM_FAILCRITICALERRORS},
     System::WindowsProgramming::{DRIVE_CDROM, DRIVE_FIXED, DRIVE_REMOVABLE},
 };
 
+struct ThreadErrorMode(u32);
+
+impl Drop for ThreadErrorMode {
+    fn drop(&mut self) {
+        unsafe {
+            SetThreadErrorMode(self.0, null_mut());
+        }
+    }
+}
+
 pub(super) fn collect() -> io::Result<Vec<DiskHarvest>> {
+    // Empty media must not open modal dialogs. Keep the guard on this thread
+    // for the entire synchronous scan, including metadata and capacity calls.
+    let previous = unsafe { GetThreadErrorMode() };
+    if unsafe { SetThreadErrorMode(previous | SEM_FAILCRITICALERRORS, null_mut()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let _restore = ThreadErrorMode(previous);
+
     // At most 26 drive letters, each with a colon, backslash and NUL, then a final NUL.
     let mut roots = [0u16; 26 * 4 + 1];
     let len = unsafe { GetLogicalDriveStringsW(roots.len() as u32, roots.as_mut_ptr()) } as usize;
@@ -61,10 +80,14 @@ fn drive(root: &[u16]) -> Option<DiskHarvest> {
         };
     let (mut total, mut free, mut available) = (0, 0, 0);
     let ok = unsafe { GetDiskFreeSpaceExW(ptr, &mut available, &mut total, &mut free) };
-    // With quotas a user-specific total can be smaller than volume-wide free space.
-    let usage = (ok != 0).then(|| {
-        let free = if free > total { available } else { free };
-        (total, free, free)
-    });
+    let usage = (ok != 0).then(|| windows_capacity(total, free, available));
     Some(disk(name, String::from_utf16_lossy(path), usage))
+}
+
+#[test]
+fn restores_thread_error_mode_after_scan() {
+    let before = unsafe { GetThreadErrorMode() };
+    let result = collect();
+    assert_eq!(unsafe { GetThreadErrorMode() }, before);
+    result.unwrap();
 }

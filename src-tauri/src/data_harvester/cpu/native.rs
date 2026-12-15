@@ -19,12 +19,38 @@ pub async fn get_cpu_data_list(
     previous_cpu_times: &mut Vec<Point>,
     previous_average_cpu_time: &mut Option<Point>,
 ) -> crate::error::Result<CpuHarvest> {
-    let mut current = read_times(show_average_cpu)?;
-    if previous_cpu_times.is_empty() {
-        update_cpu_history(&current.cores, previous_cpu_times);
-        *previous_average_cpu_time = current.average;
+    sample(
+        show_average_cpu,
+        previous_cpu_times,
+        previous_average_cpu_time,
+        |average| Ok(read_times(average)?),
+    )
+    .await
+}
+
+async fn sample(
+    show_average_cpu: bool,
+    previous_cpu_times: &mut Vec<Point>,
+    previous_average_cpu_time: &mut Option<Point>,
+    mut read: impl FnMut(bool) -> crate::error::Result<Times>,
+) -> crate::error::Result<CpuHarvest> {
+    if !show_average_cpu {
+        *previous_average_cpu_time = None;
+    }
+    let mut current = read(show_average_cpu)?;
+    let cold_cores = previous_cpu_times.is_empty();
+    let cold_average = show_average_cpu && previous_average_cpu_time.is_none();
+    if cold_cores || cold_average {
+        // Enabling the average must not shorten the existing per-core interval.
+        let baseline = current;
         futures_timer::Delay::new(std::time::Duration::from_millis(100)).await;
-        current = read_times(show_average_cpu)?;
+        current = read(show_average_cpu)?;
+        if cold_cores {
+            update_cpu_history(&baseline.cores, previous_cpu_times);
+        }
+        if cold_average {
+            *previous_average_cpu_time = baseline.average;
+        }
     }
 
     let mut result = Vec::with_capacity(current.cores.len() + usize::from(show_average_cpu));
@@ -84,6 +110,36 @@ fn update_cpu_history(current: &[Option<Point>], previous: &mut Vec<Point>) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn enabling_average_warms_it_without_resetting_core_history() {
+        let mut cores = vec![(0., 0.)];
+        let mut average = Some((1., 10.));
+        futures::executor::block_on(async {
+            sample(false, &mut cores, &mut average, |_| {
+                Ok(Times {
+                    cores: vec![Some((10., 100.))],
+                    average: None,
+                })
+            })
+            .await
+            .unwrap();
+            assert!(average.is_none());
+            let mut snapshots = [(20., 200.), (70., 300.)].into_iter();
+            let result = sample(true, &mut cores, &mut average, |enabled| {
+                assert!(enabled);
+                let point = snapshots.next().unwrap();
+                Ok(Times {
+                    cores: vec![Some(point)],
+                    average: Some(point),
+                })
+            })
+            .await
+            .unwrap();
+            assert_eq!(result[0].cpu_usage, 50.);
+            assert_eq!(result[1].cpu_usage, 30.);
+        });
+    }
+
     #[test]
     fn grows_again_after_cpu_removal_and_rebaselines() {
         let mut previous = vec![(10.0, 100.0); 4];

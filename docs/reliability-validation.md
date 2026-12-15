@@ -37,7 +37,7 @@ The current repository passes the local checks that do not require another opera
 - `npm run lint`: passes.
 - `npm test`: all 31 frontend and release tests pass.
 - `npm run build`: passes.
-- `cargo test --locked --manifest-path src-tauri/Cargo.toml`: all 40 Rust tests pass on Linux.
+- `cargo test --locked --manifest-path src-tauri/Cargo.toml`: all 44 Rust tests pass on Linux.
 
 The merged reliability and maintenance PRs [#77](https://github.com/ChrisLauinger77/toerings/pull/77) through [#82](https://github.com/ChrisLauinger77/toerings/pull/82) passed the CI matrix in use at the time, which included Ubuntu 22.04 x86_64. The current matrix uses Ubuntu 24.04 x86_64 and retains the macOS arm64, macOS Universal, and Windows x64 targets.
 
@@ -47,21 +47,22 @@ These checks establish compilation, unit/regression behavior, package structure,
 
 ## Native collector migration
 
-The native collector smoke test reads the running host during the Rust suite. It checks RAM and
-disk enumeration on all three supported desktop platforms, plus CPU, swap and the first network
-sample on Linux and macOS. A Linux container may expose only virtual mounts. Windows commit limits
-can prevent estimating swap, so the Windows arithmetic tests use fixed inputs.
+The native collector smoke test reads RAM, swap and disk enumeration on all three supported
+desktop platforms, plus CPU and the first network sample on Linux and macOS. A Linux container may
+expose only virtual mounts. Synthetic tests cover CPU average warm-up, individual interface failures,
+Windows disk quotas, disabled pagefiles and exhausted commit headroom.
 
 For native comparisons, keep the same set of mounts and interfaces across builds.
 
 - Linux uses `/proc/stat`, `/proc/net/dev` and `/proc/meminfo`. Check CPU hotplug, a disappearing
   interface and an encrypted disk. Reserved filesystem blocks must stay out of used space.
 - On both Mac architectures, compare active plus wired pages against `vm_stat`, swap against
-  `sysctl vm.swapusage` and cumulative interface counters against `netstat -ib`. Check APFS
-  mounts, nonzero swap, VPN transitions and stable Mach resource usage during a long run.
+  `sysctl vm.swapusage` and cumulative interface counters against `netstat -ib`. Check APFS and
+  FAT mounts, low-priority CPU workloads, nonzero swap, VPN transitions and stable Mach resource
+  usage during a long run.
 - On Windows, check physical RAM and the commit-based swap estimate with and without a pagefile.
-  Check drive letters and volume GUIDs with removable media, empty optical drives and disk quotas.
-  If volume-wide free space exceeds the caller's total, use caller-available space for the calculation.
+  Empty removable drives should produce no modal dialogs. Verify drive letters and volume GUIDs
+  and check that used space reflects the caller's quota even when the volume has more space free.
 
 ## Linux X11 startup follow-up
 

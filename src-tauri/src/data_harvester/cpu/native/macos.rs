@@ -21,9 +21,9 @@ impl Drop for ProcessorInfo {
 }
 
 fn point(ticks: &[u32]) -> super::Point {
-    // Preserve user + system accounting, excluding nice ticks on Darwin.
     let work = f64::from(ticks[libc::CPU_STATE_USER as usize])
-        + f64::from(ticks[libc::CPU_STATE_SYSTEM as usize]);
+        + f64::from(ticks[libc::CPU_STATE_SYSTEM as usize])
+        + f64::from(ticks[libc::CPU_STATE_NICE as usize]);
     (work, work + f64::from(ticks[libc::CPU_STATE_IDLE as usize]))
 }
 
@@ -74,4 +74,12 @@ pub(super) fn read_times(average: bool) -> io::Result<Times> {
         None
     };
     Ok(Times { cores, average })
+}
+
+#[test]
+fn nice_ticks_contribute_to_busy_and_total_time() {
+    let mut ticks = [0; libc::CPU_STATE_MAX as usize];
+    ticks[libc::CPU_STATE_NICE as usize] = 3;
+    ticks[libc::CPU_STATE_IDLE as usize] = 7;
+    assert_eq!(point(&ticks), (3.0, 10.0));
 }

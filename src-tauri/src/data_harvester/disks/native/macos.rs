@@ -18,6 +18,7 @@ fn physical(fs: &str) -> bool {
             | "ext3"
             | "ext4"
             | "vfat"
+            | "msdos"
             | "ntfs"
             | "zfs"
             | "hfs"
@@ -63,6 +64,6 @@ pub(super) fn collect() -> io::Result<Vec<DiskHarvest>> {
 
 #[test]
 fn includes_apfs_and_excludes_virtual_mounts() {
-    assert!(physical("apfs") && physical("HFS"));
+    assert!(physical("apfs") && physical("HFS") && physical("msdos"));
     assert!(!physical("devfs") && !physical("autofs"));
 }
