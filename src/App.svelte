@@ -26,7 +26,7 @@
   import { saturatedPush } from "./lib/utils"
   import { startPolling } from "./lib/polling"
   import { normalizeData, collectionStatus, updateNetworkData } from "./lib/telemetry"
-  import { t } from "./lib/i18n"
+  import CollectionBanner from "./components/CollectionBanner.svelte"
   import SummaryWidget from "./components/SummaryWidget.svelte"
   import CPUWidget from "./components/CPUWidget.svelte"
   import MemWidget from "./components/MemWidget.svelte"
@@ -280,11 +280,7 @@
 <div class:preferences-left={preferencesOnLeft} class="flex" use:styleVars={cssVars}>
   <main>
     <SummaryWidget {summaryData} onOpenPreferences={() => (preferencesVisible = true)} />
-    {#if status !== "ready"}
-      <p class="collection-status" role="status">
-        {$t(status === "networkPartial" ? "network.partial" : `collection.${status}`)}
-      </p>
-    {/if}
+    <CollectionBanner {status} />
     <CPUWidget {cpuData} {tempData} {processList} />
     <MemWidget {memData} {processList} {memoryAvailable} {swapAvailable} />
     <DiskWidget {diskData} {ioData} {processList} />
@@ -297,10 +293,6 @@
 </div>
 
 <style>
-  .collection-status {
-    margin: 0 10px 8px;
-    color: var(--accentColor);
-  }
   .flex {
     width: 100%;
     height: 100%;

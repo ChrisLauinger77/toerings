@@ -32,7 +32,7 @@ struct Baseline {
     rx: u64,
     tx: u64,
     at: Instant,
-    missed: bool,
+    failed_since: Option<Instant>,
 }
 
 #[derive(Debug, Default)]
@@ -64,21 +64,17 @@ impl NetworkHistory {
         let mut next = std::collections::HashMap::new();
         let mut data = NetworkHarvest::default();
         for (interface, reading) in counters {
-            // A delayed poll is still a valid rate interval. Only expire a baseline
-            // that survived a failed query, measured from its last successful read.
+            // A delay before the first failed query does not consume recovery time.
+            // Rates still span the whole interval between successful reads.
             let previous = self.interfaces.get(&interface).filter(|baseline| {
-                !baseline.missed || now.saturating_duration_since(baseline.at) <= RECOVERY_WINDOW
+                baseline.failed_since.is_none_or(|first_failure| {
+                    now.saturating_duration_since(first_failure) <= RECOVERY_WINDOW
+                })
             });
             let Some((rx, tx)) = reading else {
-                if let Some(&baseline) = previous {
-                    data.partial = true;
-                    next.insert(
-                        interface,
-                        Baseline {
-                            missed: true,
-                            ..baseline
-                        },
-                    );
+                if let Some(mut baseline) = previous.copied() {
+                    baseline.failed_since.get_or_insert(now);
+                    next.insert(interface, baseline);
                 }
                 continue;
             };
@@ -97,7 +93,7 @@ impl NetworkHistory {
                     rx,
                     tx,
                     at: now,
-                    missed: false,
+                    failed_since: None,
                 },
             );
         }

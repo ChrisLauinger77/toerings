@@ -83,12 +83,13 @@ fn sample_interfaces(
         }
     }
     // Record missed queries even if all failed, without advancing their counters.
-    let sample = history.sample_readings(readings, now);
-    // A genuinely empty enumeration is valid. An unreadable one is not.
-    if !any_success {
-        if let Some(err) = failure {
+    let mut sample = history.sample_readings(readings, now);
+    // Completeness depends on this poll, even if a failed interface has no baseline.
+    if let Some(err) = failure {
+        if !any_success {
             return Err(err);
         }
+        sample.partial = true;
     }
     Ok(sample)
 }
@@ -178,7 +179,7 @@ mod tests {
     }
 
     #[test]
-    fn never_readable_interface_does_not_produce_a_warning() {
+    fn never_readable_interface_warns_until_it_disappears() {
         let mut history = NetworkHistory::default();
         let start = Instant::now();
         for sec in 0..=8 {
@@ -192,18 +193,49 @@ mod tests {
                 },
             )
             .unwrap();
-            assert!(!sample.partial);
+            assert!(sample.partial);
             assert_eq!(sample.rx, if sec == 0 { 0 } else { 100 });
         }
+        let next = sample_interfaces(
+            &mut history,
+            start + Duration::from_secs(9),
+            [("en0".into(), 1)],
+            |_| Ok((900, 0)),
+        )
+        .unwrap();
+        assert_eq!((next.rx, next.partial), (100, false));
     }
 
     #[test]
-    fn only_the_failed_interface_expires_after_five_seconds() {
+    fn first_failure_after_sleep_starts_a_fresh_recovery_window() {
+        let mut history = NetworkHistory::default();
+        let start = Instant::now();
+        let entries = [("en0".into(), 1)];
+        sample_interfaces(&mut history, start, entries.clone(), |_| Ok((10, 20))).unwrap();
+        let failed = sample_interfaces(
+            &mut history,
+            start + Duration::from_secs(60),
+            entries.clone(),
+            |_| Err(io::ErrorKind::PermissionDenied.into()),
+        );
+        assert!(failed.is_err());
+        let sample = sample_interfaces(
+            &mut history,
+            start + Duration::from_secs(61),
+            entries,
+            |_| Ok((6110, 12220)),
+        )
+        .unwrap();
+        assert_eq!((sample.rx, sample.tx, sample.partial), (100, 200, false));
+    }
+
+    #[test]
+    fn only_the_failed_interface_expires_five_seconds_after_first_failure() {
         let start = Instant::now();
         let entries = [("en0".into(), 1), ("utun0".into(), 2)];
         for (elapsed, expected) in [
-            (Duration::from_secs(5), 300),
-            (Duration::from_secs(5) + Duration::from_nanos(1), 100),
+            (Duration::from_secs(6), 300),
+            (Duration::from_secs(6) + Duration::from_nanos(1), 100),
         ] {
             let mut history = NetworkHistory::default();
             sample_interfaces(&mut history, start, entries.clone(), |_| Ok((0, 0))).unwrap();
@@ -220,8 +252,8 @@ mod tests {
             assert!(partial.partial);
             let recovered =
                 sample_interfaces(&mut history, start + elapsed, entries.clone(), |index| {
-                    // 401 bytes over just over four seconds still truncates to 100 B/s.
-                    Ok((if index == 1 { 501 } else { 1000 }, 0))
+                    // The healthy interface contributes 100 B/s on both sides of the boundary.
+                    Ok((if index == 1 { 601 } else { 1200 }, 0))
                 })
                 .unwrap();
             assert_eq!((recovered.rx, recovered.partial), (expected, false));
@@ -229,7 +261,7 @@ mod tests {
     }
 
     #[test]
-    fn repeated_partial_failures_drop_the_old_baseline_and_warning() {
+    fn repeated_partial_failures_expire_the_baseline_but_keep_the_warning() {
         let mut history = NetworkHistory::default();
         let start = Instant::now();
         let entries = [("en0".into(), 1), ("utun0".into(), 2)];
@@ -246,15 +278,23 @@ mod tests {
             )
             .unwrap();
             assert_eq!(sample.rx, 100);
-            assert_eq!(sample.partial, sec <= 5);
+            assert!(sample.partial);
+            assert_eq!(history.interfaces.len(), if sec <= 6 { 2 } else { 1 });
         }
-        assert_eq!(history.interfaces.len(), 1);
+        let recovered = sample_interfaces(
+            &mut history,
+            start + Duration::from_secs(8),
+            entries,
+            |index| Ok((if index == 1 { 800 } else { 90000 }, 0)),
+        )
+        .unwrap();
+        assert_eq!((recovered.rx, recovered.partial), (100, false));
     }
 
     #[test]
     fn recreated_or_stale_interfaces_start_with_a_new_baseline() {
         let start = Instant::now();
-        for (index, seconds) in [(7, 2), (1, 6)] {
+        for (index, seconds) in [(7, 2), (1, 7)] {
             let mut history = NetworkHistory::default();
             let entries = [("utun0".into(), 1)];
             sample_interfaces(&mut history, start, entries.clone(), |_| Ok((1, 2))).unwrap();

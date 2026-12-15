@@ -11,8 +11,12 @@ export function finiteValue(value: number | null | undefined): number | null {
 }
 
 export function normalizeData(data: Data) {
+  // The aggregate is optional and must not occupy a core ring or add to the load.
+  const cores = data.cpu
+    ?.filter(cpu => cpu.data_type !== "Avg")
+    .map(cpu => ({ ...cpu, cpu_usage: finiteValue(cpu.cpu_usage) ?? 0 }))
   return {
-    cpu: data.cpu?.map(cpu => ({ ...cpu, cpu_usage: finiteValue(cpu.cpu_usage) ?? 0 })) ?? [],
+    cpu: cores ?? [],
     processes: data.list_of_processes ?? [],
     temperatures: data.temperature_sensors ?? [],
     memory: data.memory ?? emptyMemory(),
@@ -21,9 +25,7 @@ export function normalizeData(data: Data) {
     cpuAvailable: data.cpu !== null,
     memoryAvailable: data.memory !== null,
     swapAvailable: data.swap !== null,
-    cpuLoad: data.cpu
-      ? data.cpu.reduce((sum, cpu) => sum + (finiteValue(cpu.cpu_usage) ?? 0), 0) / 100
-      : null,
+    cpuLoad: cores ? cores.reduce((sum, cpu) => sum + cpu.cpu_usage, 0) / 100 : null,
     memoryPercent: finiteValue(data.memory?.use_percent),
     read:
       data.list_of_processes?.reduce((sum, process) => sum + process.read_bytes_per_sec, 0) ?? null,

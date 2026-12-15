@@ -2,12 +2,13 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { render } from "svelte/server"
 import { get } from "svelte/store"
+import CollectionBanner from "../src/components/CollectionBanner.svelte"
 import TooltipText from "../src/components/TooltipText.svelte"
 import CPUWidget from "../src/components/CPUWidget.svelte"
 import MemWidget from "../src/components/MemWidget.svelte"
 import DiskWidget from "../src/components/DiskWidget.svelte"
 import NetWidget from "../src/components/NetWidget.svelte"
-import { t } from "../src/lib/i18n.ts"
+import { localeSetting, t } from "../src/lib/i18n.ts"
 import {
   collectionStatus,
   normalizeData,
@@ -38,6 +39,19 @@ test("unavailable sources produce graph gaps and safe widget inputs", () => {
   assert.equal(data.read, null)
   assert.equal(data.rx, null)
   assert.equal(data.memoryAvailable, false)
+})
+
+test("the optional CPU average neither shifts core rings nor adds to load", () => {
+  const cores = [
+    { data_type: { Cpu: 0 }, cpu_usage: 60 },
+    { data_type: { Cpu: 1 }, cpu_usage: 20 }
+  ]
+  const sample = normalizeData({
+    ...missing,
+    cpu: [{ data_type: "Avg", cpu_usage: 40 }, ...cores]
+  })
+  assert.deepEqual(sample.cpu, cores)
+  assert.equal(sample.cpuLoad, 0.8)
 })
 
 test("blocked startup becomes stale after five seconds and recovers on publication", () => {
@@ -81,7 +95,11 @@ test("partial network samples retain readable rates and flag the widget until re
   ]) {
     const partial = network.partial ?? false
     const snapshot = { ...data, network }
-    assert.equal(collectionStatus(snapshot), partial ? "networkPartial" : "ready")
+    const status = collectionStatus(snapshot)
+    assert.equal(status, partial ? "networkPartial" : "ready")
+    const banner = render(CollectionBanner, { props: { status } }).body
+    assert.equal(banner.includes('role="status"'), partial)
+    assert.equal(banner.includes(get(t)("collection.networkPartial")), partial)
     assert.equal(collectionStatus({ ...snapshot, memory: null }), "partial")
     assert.equal(collectionStatus({ ...snapshot, failed: true }), "stale")
     networkData = updateNetworkData(networkData, normalizeData(snapshot), 2)
@@ -92,6 +110,31 @@ test("partial network samples retain readable rates and flag the widget until re
     assert.ok(!body.includes(get(t)("collection.partial")))
   }
   assert.deepEqual(networkData, { rx: [100, 200], tx: [10, 20], partial: false })
+})
+
+test("the network banner describes the impact and the widget explains the cause", () => {
+  const previous = get(localeSetting)
+  try {
+    for (const [locale, message] of Object.entries({
+      en: "Network rates are incomplete.",
+      de: "Die Netzwerkraten sind unvollständig.",
+      fr: "Les débits réseau sont incomplets.",
+      es: "Las tasas de red están incompletas."
+    })) {
+      localeSetting.set(locale)
+      const { body } = render(CollectionBanner, { props: { status: "networkPartial" } })
+      assert.ok(body.includes(message), locale)
+      const tooltip = get(t)("network.partial")
+      assert.ok(tooltip && tooltip !== message)
+      const widget = render(NetWidget, {
+        props: { networkData: { rx: [100], tx: [10], partial: true }, hostname: null }
+      })
+      assert.ok(widget.body.includes(`title="${tooltip}"`))
+      assert.ok(widget.body.includes(`aria-label="${tooltip}"`))
+    }
+  } finally {
+    localeSetting.set(previous)
+  }
 })
 
 test("all widgets render unavailable telemetry without invalid numbers or exceptions", () => {

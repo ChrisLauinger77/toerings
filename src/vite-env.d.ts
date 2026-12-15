@@ -3,6 +3,7 @@
 /// <reference types="vite/client" />
 
 interface CPUData {
+  data_type: "Avg" | { Cpu: number }
   cpu_usage: number
 }
 

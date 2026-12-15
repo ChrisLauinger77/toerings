@@ -86,6 +86,8 @@ fn finish_enumeration(pages: Option<Pages>, failure: Option<u32>, page_bytes: u3
     let pages = pages
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid pagefile counters"))?;
     if let Some(code) = failure {
+        // EnumPageFilesW documents FALSE as failure. After a callback the
+        // accumulated records could be incomplete, even with NO_MORE_FILES.
         if !pages.seen_record && matches!(code, ERROR_SUCCESS | ERROR_NO_MORE_FILES) {
             return Ok((0, 0));
         }
@@ -179,6 +181,20 @@ fn empty_enumeration_fallback_requires_no_callback_and_a_known_status() {
 }
 
 #[test]
+fn failed_enumeration_never_publishes_partial_pagefile_totals() {
+    for code in [ERROR_SUCCESS, ERROR_NO_MORE_FILES] {
+        let mut pages = Some(Pages::default());
+        assert_eq!(invoke_callback(&mut pages, 16384, 256), 1);
+        assert_eq!(
+            finish_enumeration(pages, Some(code), 4096)
+                .unwrap_err()
+                .raw_os_error(),
+            Some(code as i32)
+        );
+    }
+}
+
+#[test]
 fn empty_totals_are_zero_and_byte_conversion_checks_overflow() {
     let mut pages = Pages::default();
     assert_eq!(pages.kib(4096).unwrap(), (0, 0));
@@ -188,7 +204,31 @@ fn empty_totals_are_zero_and_byte_conversion_checks_overflow() {
 
 #[cfg(target_os = "windows")]
 #[test]
-#[ignore = "Requires a Windows host with no active pagefiles"]
-fn windows_without_pagefiles_reports_zero() {
-    assert_eq!(pagefiles().unwrap(), (0, 0));
+fn windows_pagefiles_match_the_running_host() {
+    use std::{process::Command, time::Duration};
+
+    // Check the host independently so a spurious empty enumeration cannot pass.
+    let output = crate::utils::process::capture_stdout(
+        Command::new("powershell.exe").args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "@(Get-CimInstance -ClassName Win32_PageFileUsage -ErrorAction Stop).Count",
+        ]),
+        Duration::from_secs(30),
+        1024,
+    )
+    .expect("query active pagefiles through Windows CIM");
+    let count: usize = std::str::from_utf8(&output)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let (total, used) = pagefiles().expect("enumerate active pagefiles with K32EnumPageFilesW");
+    println!("CIM reports {count} pagefiles, K32EnumPageFilesW reports {total} KiB");
+    if count == 0 {
+        assert_eq!((total, used), (0, 0));
+    } else {
+        assert!(total > 0 && used <= total);
+    }
 }

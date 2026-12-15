@@ -10,12 +10,21 @@ pub(super) fn is_local_disk(
 
 fn device_name(source: &str) -> Option<&str> {
     let source = match source.split_once("://") {
-        Some(("fat" | "msdos" | "exfat", rest)) => rest
-            .strip_prefix("/dev/")
-            .unwrap_or(rest)
-            .split('/')
-            .next()?,
-        Some(_) => return None,
+        Some((scheme, rest)) => {
+            if !["fat", "msdos", "exfat"]
+                .iter()
+                .any(|fs| scheme.eq_ignore_ascii_case(fs))
+            {
+                return None;
+            }
+            let path = if rest.starts_with('/') {
+                let path = rest.trim_start_matches('/');
+                path.strip_prefix("dev/").unwrap_or(path)
+            } else {
+                rest
+            };
+            path.split('/').next()?
+        }
         None => source.strip_prefix("/dev/").unwrap_or(source),
     };
     // A disk number, optionally followed by one or more numbered slices.
@@ -34,6 +43,9 @@ fn accepts_disk_paths_bsd_names_and_fat_urls() {
         "msdos://disk4s1/USB",
         "exfat://disk4s1/Backup",
         "msdos:///dev/disk4s1",
+        "MSDOS://disk4s1/USB",
+        "exfat:///disk4s1/Backup",
+        "FaT:////dev/disk4s1",
     ] {
         assert!(is_local_disk(source, true, |path| path == "/dev/disk4s1"));
         assert!(!is_local_disk(source, true, |_| false));
@@ -49,6 +61,8 @@ fn rejects_remote_and_malformed_sources() {
         "sshfs://disk4s1/path",
         "cloud://disk4s1",
         "fat://host/disk4s1",
+        "fat://dev/disk4s1",
+        "EXFAT:///host/disk4s1",
         "/dev/disk",
         "/dev/disk1s",
         "disk4s1/../file",
