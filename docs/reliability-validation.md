@@ -37,7 +37,7 @@ The current repository passes the local checks that do not require another opera
 - `npm run lint`: passes.
 - `npm test`: all 34 frontend and release tests pass.
 - `npm run build`: passes.
-- `cargo test --locked --manifest-path src-tauri/Cargo.toml`: all 61 Rust tests pass on Linux.
+- `cargo test --locked --manifest-path src-tauri/Cargo.toml`: all 64 Rust tests pass on Linux.
 
 The merged reliability and maintenance PRs [#77](https://github.com/ChrisLauinger77/toerings/pull/77) through [#82](https://github.com/ChrisLauinger77/toerings/pull/82) passed the CI matrix in use at the time, which included Ubuntu 22.04 x86_64. The current matrix uses Ubuntu 24.04 x86_64 and retains the macOS arm64, macOS Universal, and Windows x64 targets.
 
@@ -58,18 +58,20 @@ the kernel's independent aggregate. A malformed aggregate leaves valid per-core 
 and keeps a zero placeholder in the average slot when the average is enabled. The frontend
 excludes the optional `Avg` entry from both the core rings and the sum used for CPU load.
 
-On Linux, ToeRings reads raw device and mount paths from `/proc/self/mounts` and decodes escaped
-characters once before looking up disk capacity. Regression tests cover a directory containing
-spaces and distinguish an escaped space from a literal `\040` in a filename.
+On Linux, ToeRings reads `/proc/self/mounts` as bytes and decodes kernel escapes once. Device
+resolution and disk capacity lookups use the original path bytes. Only display labels replace
+invalid UTF-8 with `�`. Tests check capacity on directories with spaces and non-UTF-8 names,
+preserve other disks and distinguish an escaped space from a literal `\040` in a filename.
 
 On macOS, network rates use the elapsed time between successful reads for each interface name
 and index, even if a poll runs late. Only interfaces with failed queries have a recovery limit.
 Counters remain usable through five seconds after the first failed query, even after a long
 pause before that failure. Repeated failures do not extend the window. Removed, replaced or
 expired interfaces start a new baseline. A partial sample advances the readable counters.
-Every failed query in a partial sample triggers a warning, including failures on interfaces
-that have never returned counters or whose counters have expired. The warning clears when
-all listed interfaces are readable. Other unavailable sources take priority in the banner.
+An interface can disappear between enumeration and the counter query. In a partial sample,
+`ENOENT` and `ENXIO` trigger a warning only if that interface name and index still have a
+usable baseline. Other query errors always warn, even without a baseline. Other unavailable
+sources take priority in the banner.
 
 Failed enumeration leaves the sample unavailable and history unchanged. If every query fails,
 the sample is unavailable and the failed interfaces follow the same expiry rule. A successful

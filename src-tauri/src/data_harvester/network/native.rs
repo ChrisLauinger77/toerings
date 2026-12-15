@@ -70,27 +70,33 @@ fn sample_interfaces(
     let mut readings = Vec::new();
     let mut failure = None;
     let mut any_success = false;
+    let mut partial = false;
     for (name, index) in entries {
-        match read(index) {
+        let interface = (name, Some(index));
+        let reading = match read(index) {
             Ok(counters) => {
                 any_success = true;
-                readings.push(((name, Some(index)), Some(counters)));
+                Some(counters)
             }
             Err(err) => {
+                // A new interface can disappear between enumeration and sysctl
+                // before it could contribute a rate. Other failures always warn.
+                let gone = matches!(err.raw_os_error(), Some(libc::ENOENT | libc::ENXIO));
+                partial |= !gone || history.baseline(&interface, now).is_some();
                 failure = Some(err);
-                readings.push(((name, Some(index)), None));
+                None
             }
-        }
+        };
+        readings.push((interface, reading));
     }
     // Record missed queries even if all failed, without advancing their counters.
     let mut sample = history.sample_readings(readings, now);
-    // Completeness depends on this poll, even if a failed interface has no baseline.
-    if let Some(err) = failure {
-        if !any_success {
+    if !any_success {
+        if let Some(err) = failure {
             return Err(err);
         }
-        sample.partial = true;
     }
+    sample.partial = partial;
     Ok(sample)
 }
 
@@ -179,6 +185,51 @@ mod tests {
     }
 
     #[test]
+    fn disappearing_interface_without_a_matching_baseline_does_not_warn() {
+        let start = Instant::now();
+        for code in [libc::ENOENT, libc::ENXIO] {
+            let mut history = NetworkHistory::default();
+            sample_interfaces(
+                &mut history,
+                start,
+                [("en0".into(), 1), ("utun0".into(), 2)],
+                |_| Ok((100, 200)),
+            )
+            .unwrap();
+            // Both a new name and a reused name with a different index lack a baseline.
+            let sample = sample_interfaces(
+                &mut history,
+                start + Duration::from_secs(1),
+                [("en0".into(), 1), ("utun0".into(), 3), ("awdl0".into(), 4)],
+                |index| match index {
+                    1 => Ok((200, 400)),
+                    _ => Err(io::Error::from_raw_os_error(code)),
+                },
+            )
+            .unwrap();
+            assert_eq!((sample.rx, sample.tx, sample.partial), (100, 200, false));
+            assert_eq!(history.interfaces.len(), 1);
+        }
+    }
+
+    #[test]
+    fn disappearing_interface_does_not_mask_another_failure() {
+        let mut history = NetworkHistory::default();
+        let sample = sample_interfaces(
+            &mut history,
+            Instant::now(),
+            [("en0".into(), 1), ("utun0".into(), 2), ("awdl0".into(), 3)],
+            |index| match index {
+                1 => Ok((100, 200)),
+                2 => Err(io::ErrorKind::PermissionDenied.into()),
+                _ => Err(io::Error::from_raw_os_error(libc::ENXIO)),
+            },
+        )
+        .unwrap();
+        assert!(sample.partial);
+    }
+
+    #[test]
     fn never_readable_interface_warns_until_it_disappears() {
         let mut history = NetworkHistory::default();
         let start = Instant::now();
@@ -189,7 +240,7 @@ mod tests {
                 [("en0".into(), 1), ("utun0".into(), 2)],
                 |index| match index {
                     1 => Ok((100 * sec, 0)),
-                    _ => Err(io::Error::from_raw_os_error(libc::ENXIO)),
+                    _ => Err(io::Error::from_raw_os_error(libc::EACCES)),
                 },
             )
             .unwrap();

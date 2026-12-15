@@ -51,8 +51,9 @@ fn windows_quota_limits_both_free_and_used_space() {
 }
 
 #[cfg(unix)]
-fn capacity(path: &str) -> Option<(u64, u64, u64)> {
-    let path = std::ffi::CString::new(path).ok()?;
+fn capacity(path: impl AsRef<std::ffi::OsStr>) -> Option<(u64, u64, u64)> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_ref().as_bytes()).ok()?;
     let mut stats = std::mem::MaybeUninit::uninit();
     // statvfs initializes the output on success. Reserved blocks count as
     // neither used nor available to an unprivileged user.

@@ -55,6 +55,16 @@ impl NetworkHistory {
         )
     }
 
+    fn baseline(&self, interface: &Interface, now: Instant) -> Option<&Baseline> {
+        // A delay before the first failed query does not consume recovery time.
+        // Rates still span the whole interval between successful reads.
+        self.interfaces.get(interface).filter(|baseline| {
+            baseline.failed_since.is_none_or(|first_failure| {
+                now.saturating_duration_since(first_failure) <= RECOVERY_WINDOW
+            })
+        })
+    }
+
     fn sample_readings(
         &mut self,
         counters: impl IntoIterator<Item = (Interface, Option<(u64, u64)>)>,
@@ -64,13 +74,7 @@ impl NetworkHistory {
         let mut next = std::collections::HashMap::new();
         let mut data = NetworkHarvest::default();
         for (interface, reading) in counters {
-            // A delay before the first failed query does not consume recovery time.
-            // Rates still span the whole interval between successful reads.
-            let previous = self.interfaces.get(&interface).filter(|baseline| {
-                baseline.failed_since.is_none_or(|first_failure| {
-                    now.saturating_duration_since(first_failure) <= RECOVERY_WINDOW
-                })
-            });
+            let previous = self.baseline(&interface, now);
             let Some((rx, tx)) = reading else {
                 if let Some(mut baseline) = previous.copied() {
                     baseline.failed_since.get_or_insert(now);
