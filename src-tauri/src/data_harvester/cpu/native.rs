@@ -11,7 +11,7 @@ use macos::read_times;
 
 struct Times {
     cores: Vec<Option<Point>>,
-    average: Point,
+    average: Option<Point>,
 }
 
 pub async fn get_cpu_data_list(
@@ -40,16 +40,21 @@ async fn sample(
         futures_timer::Delay::new(std::time::Duration::from_millis(100)).await;
         current = read()?;
         update_cpu_history(&baseline.cores, previous_cpu_times);
-        *previous_average_cpu_time = Some(baseline.average);
+        *previous_average_cpu_time = baseline.average;
     }
 
     // Keep the average on the same interval as the cores even while hidden.
-    let past = previous_average_cpu_time.replace(current.average);
+    // Darwin sums the currently online cores. Linux supplies an independent total.
+    #[cfg(target_os = "macos")]
+    if previous_cpu_times.len() != current.cores.len() {
+        *previous_average_cpu_time = None;
+    }
+    let past = std::mem::replace(previous_average_cpu_time, current.average);
     let mut result = Vec::with_capacity(current.cores.len() + usize::from(show_average_cpu));
-    if show_average_cpu {
+    if let (true, Some(average)) = (show_average_cpu, current.average) {
         result.push(CpuData {
             data_type: CpuDataType::Avg,
-            cpu_usage: usage(past, current.average),
+            cpu_usage: usage(past, average),
         });
     }
     for (index, cpu_usage) in update_cpu_history(&current.cores, previous_cpu_times)
@@ -111,7 +116,7 @@ mod tests {
             let point = snapshots.next().expect("only one read per sample");
             Ok(Times {
                 cores: vec![Some(point)],
-                average: point,
+                average: Some(point),
             })
         };
         futures::executor::block_on(async {
@@ -124,6 +129,29 @@ mod tests {
             assert_eq!(result[0].cpu_usage, 30.);
             assert_eq!(result[1].cpu_usage, 30.);
         });
+    }
+
+    #[test]
+    fn core_count_changes_only_reset_an_average_derived_from_cores() {
+        let mut cores = vec![(10., 100.)];
+        let mut average = Some((10., 100.));
+        for count in [2, 1] {
+            let (work, total) = average.unwrap();
+            let result =
+                futures::executor::block_on(sample(true, &mut cores, &mut average, || {
+                    Ok(Times {
+                        cores: vec![Some((20., 200.)); count],
+                        average: Some((work + 80., total + 100.)),
+                    })
+                }))
+                .unwrap();
+            assert_eq!(
+                result[0].cpu_usage,
+                if cfg!(target_os = "macos") { 0. } else { 80. }
+            );
+            assert_eq!(average, Some((work + 80., total + 100.)));
+            assert!(result[1..].iter().all(|cpu| cpu.cpu_usage == 0.));
+        }
     }
 
     #[test]

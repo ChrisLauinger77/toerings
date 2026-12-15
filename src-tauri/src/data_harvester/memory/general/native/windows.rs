@@ -1,5 +1,6 @@
 use super::Reading;
 use std::io;
+use windows_sys::Win32::System::ProcessStatus::ENUM_PAGE_FILE_INFORMATION;
 
 #[cfg(target_os = "windows")]
 pub(super) fn read() -> (Reading, Reading) {
@@ -53,34 +54,34 @@ impl Pages {
     }
 }
 
+// Safety: K32EnumPageFilesW calls this synchronously with a valid record
+// and the exclusive accumulator pointer supplied by pagefiles().
+unsafe extern "system" fn accumulate(
+    context: *mut std::ffi::c_void,
+    info: *mut ENUM_PAGE_FILE_INFORMATION,
+    _name: *const u16,
+) -> i32 {
+    let pages = unsafe { &mut *context.cast::<Option<Pages>>() };
+    let info = unsafe { &*info };
+    let Some(counts) = pages else {
+        return 0;
+    };
+    if counts
+        .add(info.TotalSize as u64, info.TotalInUse as u64)
+        .is_none()
+    {
+        *pages = None;
+        return 0;
+    }
+    1
+}
+
 #[cfg(target_os = "windows")]
 fn pagefiles() -> Reading {
     use windows_sys::Win32::System::{
-        ProcessStatus::{K32EnumPageFilesW, ENUM_PAGE_FILE_INFORMATION},
+        ProcessStatus::K32EnumPageFilesW,
         SystemInformation::{GetSystemInfo, SYSTEM_INFO},
     };
-
-    // The synchronous enumerator supplies one record per pagefile. Keep the
-    // callback infallible across the ABI and reject invalid totals afterwards.
-    unsafe extern "system" fn accumulate(
-        context: *mut std::ffi::c_void,
-        info: *mut ENUM_PAGE_FILE_INFORMATION,
-        _name: *const u16,
-    ) -> i32 {
-        // The context points to our stack accumulator until enumeration returns.
-        let pages = unsafe { &mut *context.cast::<Option<Pages>>() };
-        let info = unsafe { &*info };
-        if let Some(counts) = pages {
-            if counts
-                .add(info.TotalSize as u64, info.TotalInUse as u64)
-                .is_none()
-            {
-                *pages = None;
-                return 0;
-            }
-        }
-        1
-    }
 
     let mut pages = Some(Pages::default());
     let ok = unsafe { K32EnumPageFilesW(Some(accumulate), std::ptr::from_mut(&mut pages).cast()) };
@@ -94,22 +95,58 @@ fn pagefiles() -> Reading {
     pages.kib(system.dwPageSize)
 }
 
-#[test]
-fn small_pagefile_reports_actual_usage_independent_of_commit_headroom() {
-    // A 64 MiB pagefile with only 1 MiB used, even if RAM exceeds the commit limit.
-    let mut pages = Pages::default();
-    pages.add(16384, 256).unwrap();
-    assert_eq!(pages.kib(4096).unwrap(), (65536, 1024));
-    pages.add(8192, 0).unwrap();
-    assert_eq!(pages.kib(4096).unwrap(), (98304, 1024));
+#[cfg(test)]
+fn invoke_callback(pages: &mut Option<Pages>, total: usize, used: usize) -> i32 {
+    let mut record = ENUM_PAGE_FILE_INFORMATION {
+        cb: size_of::<ENUM_PAGE_FILE_INFORMATION>() as u32,
+        TotalSize: total,
+        TotalInUse: used,
+        PeakUsage: total,
+        ..Default::default()
+    };
+    unsafe {
+        accumulate(
+            std::ptr::from_mut(pages).cast(),
+            &mut record,
+            std::ptr::null(),
+        )
+    }
 }
 
 #[test]
-fn no_pagefiles_is_zero_but_invalid_counters_are_unavailable() {
+fn callback_sums_current_usage_across_pagefiles_in_kib() {
+    let mut pages = Some(Pages::default());
+    // A 64 MiB pagefile with 1 MiB used and a second empty 32 MiB pagefile.
+    assert_eq!(invoke_callback(&mut pages, 16384, 256), 1);
+    assert_eq!(pages.as_ref().unwrap().kib(4096).unwrap(), (65536, 1024));
+    assert_eq!(invoke_callback(&mut pages, 8192, 0), 1);
+    assert_eq!(pages.unwrap().kib(4096).unwrap(), (98304, 1024));
+}
+
+#[test]
+fn callback_stops_and_discards_partial_totals_on_error() {
+    let mut pages = Some(Pages {
+        total: u64::MAX,
+        used: 0,
+    });
+    assert_eq!(invoke_callback(&mut pages, 1, 0), 0);
+    assert!(pages.is_none());
+    let mut pages = Some(Pages::default());
+    assert_eq!(invoke_callback(&mut pages, 1, 2), 0);
+    assert!(pages.is_none());
+}
+
+#[test]
+fn empty_totals_are_zero_and_byte_conversion_checks_overflow() {
     let mut pages = Pages::default();
     assert_eq!(pages.kib(4096).unwrap(), (0, 0));
-    assert!(pages.add(1, 2).is_none());
     pages.add(u64::MAX, 0).unwrap();
-    assert!(pages.add(1, 0).is_none());
     assert!(pages.kib(4096).is_err());
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+#[ignore = "Requires a Windows host with no active pagefiles"]
+fn windows_without_pagefiles_reports_zero() {
+    assert_eq!(pagefiles().unwrap(), (0, 0));
 }

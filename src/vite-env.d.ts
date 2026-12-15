@@ -32,6 +32,7 @@ interface MemData {
 }
 
 interface NetData {
+  partial?: boolean
   rx: number
   tx: number
 }

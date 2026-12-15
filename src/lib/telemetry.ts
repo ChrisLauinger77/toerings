@@ -28,6 +28,7 @@ export function normalizeData(data: Data) {
     write:
       data.list_of_processes?.reduce((sum, process) => sum + process.write_bytes_per_sec, 0) ??
       null,
+    networkPartial: data.network?.partial ?? false,
     rx: data.network?.rx ?? null,
     tx: data.network?.tx ?? null
   }
@@ -36,6 +37,7 @@ export function normalizeData(data: Data) {
 export function collectionStatus(data: Data): "starting" | "stale" | "partial" | "ready" {
   if (data.failed || data.age_ms > 5000) return "stale"
   if (data.sequence === 0) return "starting"
+  if (data.network?.partial) return "partial"
   return [
     data.cpu,
     data.memory,

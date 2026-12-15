@@ -10,10 +10,12 @@ fn string(field: &[libc::c_char]) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-fn physical(fs: &str, flags: u32) -> bool {
+fn physical(fs: &str, flags: u32, source: &str) -> bool {
     // FSKit can present local FAT and exFAT mounts under the generic LIFS type.
     if fs.eq_ignore_ascii_case("lifs") {
-        return flags & libc::MNT_LOCAL as u32 != 0;
+        // A local flag alone also admits cloud and SSH mounts. Reject those
+        // before statvfs can block on a remote server.
+        return flags & libc::MNT_LOCAL as u32 != 0 && source.starts_with("/dev/disk");
     }
     // Preserve the physical filesystem filter, including separate APFS mounts.
     matches!(
@@ -57,11 +59,14 @@ pub(super) fn collect() -> io::Result<Vec<DiskHarvest>> {
     Ok(mounts
         .iter()
         .take(actual as usize)
-        .filter(|m| physical(&string(&m.f_fstypename), m.f_flags))
-        .map(|m| {
+        .filter_map(|m| {
+            let source = string(&m.f_mntfromname);
+            if !physical(&string(&m.f_fstypename), m.f_flags, &source) {
+                return None;
+            }
             let path = string(&m.f_mntonname);
             let usage = capacity(&path);
-            disk(string(&m.f_mntfromname), path, usage)
+            Some(disk(source, path, usage))
         })
         .collect())
 }
@@ -69,9 +74,17 @@ pub(super) fn collect() -> io::Result<Vec<DiskHarvest>> {
 #[test]
 fn includes_apfs_and_excludes_virtual_mounts() {
     for fs in ["apfs", "HFS", "msdos", "exfat"] {
-        assert!(physical(fs, 0));
+        assert!(physical(fs, 0, "/dev/disk1s2"));
     }
-    assert!(physical("lifs", libc::MNT_LOCAL as u32));
-    assert!(!physical("lifs", 0));
-    assert!(!physical("devfs", 0) && !physical("autofs", 0));
+    assert!(!physical("devfs", 0, "devfs") && !physical("autofs", 0, "map"));
+}
+
+#[test]
+fn lifs_requires_a_local_disk_source_before_capacity_lookup() {
+    let local = libc::MNT_LOCAL as u32;
+    assert!(physical("lifs", local, "/dev/disk4s1"));
+    assert!(!physical("lifs", 0, "/dev/disk4s1"));
+    for source in ["user@host:/path", "cloud", "/dev/fuse0", ""] {
+        assert!(!physical("lifs", local, source));
+    }
 }

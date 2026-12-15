@@ -1,5 +1,5 @@
 <script lang="ts">
-  export let networkData: { rx: Array<number | null>; tx: Array<number | null> }
+  export let networkData: { rx: Array<number | null>; tx: Array<number | null>; partial?: boolean }
   export let localIp: string | null = null
   export let externalIp: string | null = null
   export let hostname: string | null
@@ -41,7 +41,14 @@
   <ArcStack slot="arcStack" {arcs} size={120} strokeWidth={calcStrokeWidth(arcs.length)} />
   <div slot="content">
     <div class="flex">
-      <h2>{$t("network.title")}</h2>
+      <h2>
+        {$t("network.title")}
+        {#if networkData.partial}
+          <span role="img" aria-label={$t("collection.partial")} title={$t("collection.partial")}>
+            ⚠
+          </span>
+        {/if}
+      </h2>
       <div class="plot-container">
         <div use:uPlotAction={inPlotData}></div>
         <p class="caption">
@@ -69,6 +76,11 @@
     width: 48px;
     text-align: right;
     color: var(--titleColor);
+  }
+
+  h2 span {
+    display: block;
+    color: var(--accentColor);
   }
 
   .plot-container {

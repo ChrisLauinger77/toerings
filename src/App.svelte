@@ -203,7 +203,8 @@
     write: 0
   })
 
-  let networkData: { rx: Array<number | null>; tx: Array<number | null> } = {
+  let networkData: { rx: Array<number | null>; tx: Array<number | null>; partial: boolean } = {
+    partial: false,
     rx: Array(60).fill(0),
     tx: Array(60).fill(0)
   }
@@ -263,7 +264,7 @@
     ioData = ioData
     saturatedPush(networkData.rx, sample.rx, graphXLimit)
     saturatedPush(networkData.tx, sample.tx, graphXLimit)
-    networkData = networkData
+    networkData.partial = sample.networkPartial
     localIp = data.local_ip
   }
 

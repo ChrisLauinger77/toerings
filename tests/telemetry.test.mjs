@@ -58,6 +58,29 @@ test("blocked startup becomes stale after five seconds and recovers on publicati
   )
 })
 
+test("partial network samples retain readable rates and flag the widget until recovery", () => {
+  const data = {
+    ...missing,
+    cpu: [],
+    memory: {},
+    swap: {},
+    list_of_processes: [],
+    temperature_sensors: [],
+    disks: []
+  }
+  for (const partial of [true, false]) {
+    const snapshot = { ...data, network: { rx: 100, tx: 10, partial } }
+    const sample = normalizeData(snapshot)
+    assert.equal(collectionStatus(snapshot), partial ? "partial" : "ready")
+    assert.equal(sample.rx, 100)
+    assert.equal(sample.tx, 10)
+    const networkData = { rx: [sample.rx], tx: [sample.tx], partial: sample.networkPartial }
+    const { body } = render(NetWidget, { props: { networkData, hostname: null } })
+    assert.equal(body.includes("⚠"), partial)
+    assert.equal(body.includes(get(t)("collection.partial")), partial)
+  }
+})
+
 test("all widgets render unavailable telemetry without invalid numbers or exceptions", () => {
   const sample = normalizeData(missing)
   const widgets = [

@@ -17,11 +17,16 @@ cfg_if::cfg_if! {
 pub struct NetworkHarvest {
     pub rx: u64,
     pub tx: u64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
 }
+
+// On macOS an interface name can be reused after a VPN reconnect.
+type Interface = (String, Option<u32>);
 
 #[derive(Debug, Default)]
 pub struct NetworkHistory {
-    interfaces: std::collections::HashMap<String, (u64, u64, std::time::Instant)>,
+    interfaces: std::collections::HashMap<Interface, (u64, u64, std::time::Instant)>,
 }
 
 impl NetworkHistory {
@@ -32,34 +37,39 @@ impl NetworkHistory {
         now: std::time::Instant,
     ) -> NetworkHarvest {
         self.sample_readings(
-            counters.into_iter().map(|(name, rx, tx)| (name, Some((rx, tx)))),
+            counters.into_iter().map(|(name, rx, tx)| ((name, None), Some((rx, tx)))),
             now,
         )
     }
 
     fn sample_readings(
         &mut self,
-        counters: impl IntoIterator<Item = (String, Option<(u64, u64)>)>,
+        counters: impl IntoIterator<Item = (Interface, Option<(u64, u64)>)>,
         now: std::time::Instant,
     ) -> NetworkHarvest {
         use super::rates::bytes_per_second;
         let mut next = std::collections::HashMap::new();
         let mut data = NetworkHarvest::default();
-        for (name, reading) in counters {
-            // An enumerated but unreadable interface keeps its last successful
-            // timestamp. An absent interface drops out of the next history.
+        for (interface, reading) in counters {
+            // Bound macOS recovery to the UI's five-second freshness window, even
+            // when no queries succeeded during the intervening polls.
+            let previous = self.interfaces.get(&interface).filter(|(_, _, at)| {
+                interface.1.is_none()
+                    || now.saturating_duration_since(*at) <= std::time::Duration::from_secs(5)
+            });
             let Some((rx, tx)) = reading else {
-                if let Some(previous) = self.interfaces.get(&name) {
-                    next.insert(name, *previous);
+                data.partial = true;
+                if let Some(previous) = previous {
+                    next.insert(interface, *previous);
                 }
                 continue;
             };
-            if let Some(&(previous_rx, previous_tx, previous_time)) = self.interfaces.get(&name) {
+            if let Some(&(previous_rx, previous_tx, previous_time)) = previous {
                 let elapsed = now.saturating_duration_since(previous_time);
                 data.rx = data.rx.saturating_add(bytes_per_second(rx.saturating_sub(previous_rx), elapsed));
                 data.tx = data.tx.saturating_add(bytes_per_second(tx.saturating_sub(previous_tx), elapsed));
             }
-            next.insert(name, (rx, tx, now));
+            next.insert(interface, (rx, tx, now));
         }
         self.interfaces = next;
         data
@@ -88,11 +98,11 @@ mod tests {
     }
 
     #[test]
-    fn changes_and_failed_intervals_do_not_create_spikes_or_hide_other_traffic() {
+    fn interface_additions_removals_and_resets_do_not_create_spikes() {
         let mut history = NetworkHistory::default();
         let now = Instant::now();
         history.sample([counter("a", 100)], now);
-        // A completely failed poll leaves every baseline intact. Partial polls advance readable interfaces.
+        // The new interface has no baseline, so only a contributes to this rate.
         let sample = history.sample([counter("a", 400), counter("b", 90000)], now + Duration::from_secs(3));
         assert_eq!(sample.rx, 100);
         let sample = history.sample([counter("a", 500)], now + Duration::from_secs(4));

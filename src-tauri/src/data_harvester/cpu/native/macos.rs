@@ -58,7 +58,10 @@ pub(super) fn read_times() -> io::Result<Times> {
         average.1 += counters.1;
         cores.push(Some(counters));
     }
-    Ok(Times { cores, average })
+    Ok(Times {
+        cores,
+        average: Some(average),
+    })
 }
 
 #[test]

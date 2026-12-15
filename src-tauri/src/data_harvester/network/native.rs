@@ -74,11 +74,11 @@ fn sample_interfaces(
         match read(index) {
             Ok(counters) => {
                 any_success = true;
-                readings.push((name, Some(counters)));
+                readings.push(((name, Some(index)), Some(counters)));
             }
             Err(err) => {
                 failure = Some(err);
-                readings.push((name, None));
+                readings.push(((name, Some(index)), None));
             }
         }
     }
@@ -117,6 +117,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!((partial.rx, partial.tx), (100, 10));
+            assert_eq!(serde_json::to_value(partial).unwrap()["partial"], true);
             let recovered = sample_interfaces(
                 &mut history,
                 now + Duration::from_secs(2),
@@ -124,6 +125,7 @@ mod tests {
                 |_| Ok((400, (1 << 40) + 40)),
             )
             .unwrap();
+            assert!(!recovered.partial);
             assert_eq!((recovered.rx, recovered.tx), (200 + 150, 30 + 20));
         }
     }
@@ -155,5 +157,36 @@ mod tests {
         )
         .unwrap();
         assert!(history.interfaces.is_empty());
+    }
+
+    #[test]
+    fn recreated_or_stale_interfaces_start_with_a_new_baseline() {
+        let start = Instant::now();
+        for (index, seconds) in [(7, 2), (1, 6)] {
+            let mut history = NetworkHistory::default();
+            let entries = [("utun0".into(), 1)];
+            sample_interfaces(&mut history, start, entries.clone(), |_| Ok((1, 2))).unwrap();
+            for sec in 1..seconds {
+                let failed = sample_interfaces(
+                    &mut history,
+                    start + Duration::from_secs(sec),
+                    entries.clone(),
+                    |_| Err(io::ErrorKind::PermissionDenied.into()),
+                );
+                assert!(failed.is_err());
+            }
+            let now = start + Duration::from_secs(seconds);
+            let restored = [("utun0".into(), index)];
+            let first =
+                sample_interfaces(&mut history, now, restored.clone(), |_| Ok((90000, 80000)))
+                    .unwrap();
+            assert_eq!((first.rx, first.tx), (0, 0));
+            let next =
+                sample_interfaces(&mut history, now + Duration::from_secs(1), restored, |_| {
+                    Ok((90001, 80002))
+                })
+                .unwrap();
+            assert_eq!((next.rx, next.tx), (1, 2));
+        }
     }
 }

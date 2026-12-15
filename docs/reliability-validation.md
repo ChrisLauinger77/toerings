@@ -35,9 +35,9 @@ The current repository passes the local checks that do not require another opera
 
 - `npm run check`: zero errors and warnings.
 - `npm run lint`: passes.
-- `npm test`: all 31 frontend and release tests pass.
+- `npm test`: all 32 frontend and release tests pass.
 - `npm run build`: passes.
-- `cargo test --locked --manifest-path src-tauri/Cargo.toml`: all 45 Rust tests pass on Linux.
+- `cargo test --locked --manifest-path src-tauri/Cargo.toml`: all 49 Rust tests pass on Linux.
 
 The merged reliability and maintenance PRs [#77](https://github.com/ChrisLauinger77/toerings/pull/77) through [#82](https://github.com/ChrisLauinger77/toerings/pull/82) passed the CI matrix in use at the time, which included Ubuntu 22.04 x86_64. The current matrix uses Ubuntu 24.04 x86_64 and retains the macOS arm64, macOS Universal, and Windows x64 targets.
 
@@ -52,15 +52,22 @@ desktop platforms, plus CPU and the first network sample on Linux and macOS. A L
 expose only virtual mounts. Synthetic tests cover CPU average toggling, partial and complete
 interface failures, Windows disk quotas and zero, small and multiple pagefiles.
 
-Linux and macOS keep the average CPU baseline current while the ring is hidden. Enabling the
-ring uses the same sampling interval as the cores. On macOS, a partial network sample advances
-only readable interfaces. Failed queries retain the last successful counters and timestamp until
-recovery or removal. Failed enumeration or failure of every query leaves the sample unavailable
+Linux and macOS keep the average CPU baseline current while the ring is hidden. On macOS,
+changes in core count reset the summed average and per-core baselines together. Linux uses
+the kernel's independent aggregate. A malformed aggregate leaves valid per-core readings intact.
+
+On macOS, a partial network sample advances only readable interfaces. The network widget marks
+the displayed rates with a warning and the collection status becomes partial. History uses both
+the interface name and index. After a query failure, the last successful counters can be reused
+for up to five seconds, matching the UI freshness window. Removed, replaced or expired interfaces
+start a new baseline. Failed enumeration or failure of every query leaves the sample unavailable
 and history unchanged. A successful empty enumeration clears the history.
 
 Windows reports the sum of current pagefile usage and capacity from `K32EnumPageFilesW`, scaled
 by the system page size. A successful enumeration without pagefiles produces zero used and total.
-A failed query leaves swap unavailable without discarding the physical RAM sample.
+A failed query leaves swap unavailable without discarding the physical RAM sample. Automated
+tests invoke the callback with synthetic Win32 records and check the stop-on-overflow path.
+The return value of the native enumeration with no pagefiles still needs verification on Windows.
 
 For native comparisons, keep the same set of mounts and interfaces across builds.
 
@@ -70,9 +77,12 @@ For native comparisons, keep the same set of mounts and interfaces across builds
   `sysctl vm.swapusage` and cumulative interface counters against `netstat -ib`. Check APFS and
   FAT mounts, low-priority CPU workloads, nonzero swap, VPN transitions and stable Mach resource
   usage during a long run. With FAT32 and exFAT media attached, compare `mount` output with the
-  collected paths and check whether FSKit reports `lifs` with the local flag.
+  collected paths. ToeRings only probes `lifs` mounts that have the local flag and a source
+  beginning with `/dev/disk`. Verify that SSH and cloud mounts using FSKit are excluded.
 - On Windows, compare swap with the summed current and allocated sizes from
   `Get-CimInstance Win32_PageFileUsage`. Check a small pagefile, high commit pressure and no pagefile.
+  On a host already configured without paging, confirm the query returns no pagefiles, then run
+  `cargo test --locked --manifest-path src-tauri/Cargo.toml windows_without_pagefiles_reports_zero -- --ignored`.
   Empty removable drives should produce no modal dialogs. Verify drive letters and volume GUIDs
   and check that used space reflects the caller's quota even when the volume has more space free.
 
