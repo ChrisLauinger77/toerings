@@ -37,7 +37,7 @@ The current repository passes the local checks that do not require another opera
 - `npm run lint`: passes.
 - `npm test`: all 31 frontend and release tests pass.
 - `npm run build`: passes.
-- `cargo test --locked --manifest-path src-tauri/Cargo.toml`: all 44 Rust tests pass on Linux.
+- `cargo test --locked --manifest-path src-tauri/Cargo.toml`: all 45 Rust tests pass on Linux.
 
 The merged reliability and maintenance PRs [#77](https://github.com/ChrisLauinger77/toerings/pull/77) through [#82](https://github.com/ChrisLauinger77/toerings/pull/82) passed the CI matrix in use at the time, which included Ubuntu 22.04 x86_64. The current matrix uses Ubuntu 24.04 x86_64 and retains the macOS arm64, macOS Universal, and Windows x64 targets.
 
@@ -49,8 +49,18 @@ These checks establish compilation, unit/regression behavior, package structure,
 
 The native collector smoke test reads RAM, swap and disk enumeration on all three supported
 desktop platforms, plus CPU and the first network sample on Linux and macOS. A Linux container may
-expose only virtual mounts. Synthetic tests cover CPU average warm-up, individual interface failures,
-Windows disk quotas, disabled pagefiles and exhausted commit headroom.
+expose only virtual mounts. Synthetic tests cover CPU average toggling, partial and complete
+interface failures, Windows disk quotas and zero, small and multiple pagefiles.
+
+Linux and macOS keep the average CPU baseline current while the ring is hidden. Enabling the
+ring uses the same sampling interval as the cores. On macOS, a partial network sample advances
+only readable interfaces. Failed queries retain the last successful counters and timestamp until
+recovery or removal. Failed enumeration or failure of every query leaves the sample unavailable
+and history unchanged. A successful empty enumeration clears the history.
+
+Windows reports the sum of current pagefile usage and capacity from `K32EnumPageFilesW`, scaled
+by the system page size. A successful enumeration without pagefiles produces zero used and total.
+A failed query leaves swap unavailable without discarding the physical RAM sample.
 
 For native comparisons, keep the same set of mounts and interfaces across builds.
 
@@ -59,8 +69,10 @@ For native comparisons, keep the same set of mounts and interfaces across builds
 - On both Mac architectures, compare active plus wired pages against `vm_stat`, swap against
   `sysctl vm.swapusage` and cumulative interface counters against `netstat -ib`. Check APFS and
   FAT mounts, low-priority CPU workloads, nonzero swap, VPN transitions and stable Mach resource
-  usage during a long run.
-- On Windows, check physical RAM and the commit-based swap estimate with and without a pagefile.
+  usage during a long run. With FAT32 and exFAT media attached, compare `mount` output with the
+  collected paths and check whether FSKit reports `lifs` with the local flag.
+- On Windows, compare swap with the summed current and allocated sizes from
+  `Get-CimInstance Win32_PageFileUsage`. Check a small pagefile, high commit pressure and no pagefile.
   Empty removable drives should produce no modal dialogs. Verify drive letters and volume GUIDs
   and check that used space reflects the caller's quota even when the volume has more space free.
 

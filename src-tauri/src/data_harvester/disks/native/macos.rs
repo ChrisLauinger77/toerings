@@ -10,7 +10,11 @@ fn string(field: &[libc::c_char]) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-fn physical(fs: &str) -> bool {
+fn physical(fs: &str, flags: u32) -> bool {
+    // FSKit can present local FAT and exFAT mounts under the generic LIFS type.
+    if fs.eq_ignore_ascii_case("lifs") {
+        return flags & libc::MNT_LOCAL as u32 != 0;
+    }
     // Preserve the physical filesystem filter, including separate APFS mounts.
     matches!(
         fs.to_ascii_lowercase().as_str(),
@@ -53,7 +57,7 @@ pub(super) fn collect() -> io::Result<Vec<DiskHarvest>> {
     Ok(mounts
         .iter()
         .take(actual as usize)
-        .filter(|m| physical(&string(&m.f_fstypename)))
+        .filter(|m| physical(&string(&m.f_fstypename), m.f_flags))
         .map(|m| {
             let path = string(&m.f_mntonname);
             let usage = capacity(&path);
@@ -64,6 +68,10 @@ pub(super) fn collect() -> io::Result<Vec<DiskHarvest>> {
 
 #[test]
 fn includes_apfs_and_excludes_virtual_mounts() {
-    assert!(physical("apfs") && physical("HFS") && physical("msdos"));
-    assert!(!physical("devfs") && !physical("autofs"));
+    for fs in ["apfs", "HFS", "msdos", "exfat"] {
+        assert!(physical(fs, 0));
+    }
+    assert!(physical("lifs", libc::MNT_LOCAL as u32));
+    assert!(!physical("lifs", 0));
+    assert!(!physical("devfs", 0) && !physical("autofs", 0));
 }

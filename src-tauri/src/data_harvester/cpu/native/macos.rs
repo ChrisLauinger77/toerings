@@ -27,7 +27,7 @@ fn point(ticks: &[u32]) -> super::Point {
     (work, work + f64::from(ticks[libc::CPU_STATE_IDLE as usize]))
 }
 
-pub(super) fn read_times(average: bool) -> io::Result<Times> {
+pub(super) fn read_times() -> io::Result<Times> {
     let host = Host::new();
     let mut count = 0;
     let mut data = ptr::null_mut();
@@ -49,30 +49,15 @@ pub(super) fn read_times(average: bool) -> io::Result<Times> {
     }
     // Read as unsigned ticks, keeping the Mach allocation alive through collect.
     let ticks = unsafe { std::slice::from_raw_parts(info.data.cast::<u32>(), words as usize) };
-    let cores = ticks
-        .chunks_exact(libc::CPU_STATE_MAX as usize)
-        .map(|cpu| Some(point(cpu)))
-        .collect();
-    let average = if average {
-        let mut load = libc::host_cpu_load_info {
-            cpu_ticks: [0; libc::CPU_STATE_MAX as usize],
-        };
-        let mut len = libc::HOST_CPU_LOAD_INFO_COUNT;
-        check(unsafe {
-            libc::host_statistics64(
-                host.0,
-                libc::HOST_CPU_LOAD_INFO,
-                ptr::from_mut(&mut load).cast(),
-                &mut len,
-            )
-        })?;
-        if len != libc::HOST_CPU_LOAD_INFO_COUNT {
-            return Err(io::Error::other("Incomplete host CPU counters"));
-        }
-        Some(point(&load.cpu_ticks))
-    } else {
-        None
-    };
+    // Sum the same snapshot used for the rings instead of issuing a second Mach query.
+    let mut average = (0., 0.);
+    let mut cores = Vec::with_capacity(count as usize);
+    for cpu in ticks.chunks_exact(libc::CPU_STATE_MAX as usize) {
+        let counters = point(cpu);
+        average.0 += counters.0;
+        average.1 += counters.1;
+        cores.push(Some(counters));
+    }
     Ok(Times { cores, average })
 }
 

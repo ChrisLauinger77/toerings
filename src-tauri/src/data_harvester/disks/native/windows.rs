@@ -23,10 +23,10 @@ pub(super) fn collect() -> io::Result<Vec<DiskHarvest>> {
     // Empty media must not open modal dialogs. Keep the guard on this thread
     // for the entire synchronous scan, including metadata and capacity calls.
     let previous = unsafe { GetThreadErrorMode() };
-    if unsafe { SetThreadErrorMode(previous | SEM_FAILCRITICALERRORS, null_mut()) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let _restore = ThreadErrorMode(previous);
+    let protected =
+        unsafe { SetThreadErrorMode(previous | SEM_FAILCRITICALERRORS, null_mut()) } != 0;
+    let _restore = protected.then(|| ThreadErrorMode(previous));
+    let probe_media = protected || previous & SEM_FAILCRITICALERRORS != 0;
 
     // At most 26 drive letters, each with a colon, backslash and NUL, then a final NUL.
     let mut roots = [0u16; 26 * 4 + 1];
@@ -39,18 +39,19 @@ pub(super) fn collect() -> io::Result<Vec<DiskHarvest>> {
     }
     Ok(roots[..len]
         .split_inclusive(|&ch| ch == 0)
-        .filter_map(drive)
+        .filter_map(|root| drive(root, probe_media))
         .collect())
 }
 
-fn drive(root: &[u16]) -> Option<DiskHarvest> {
+fn should_probe(kind: u32, probe_media: bool) -> bool {
+    kind == DRIVE_FIXED || (probe_media && matches!(kind, DRIVE_REMOVABLE | DRIVE_CDROM))
+}
+
+fn drive(root: &[u16], probe_media: bool) -> Option<DiskHarvest> {
     let path = root.strip_suffix(&[0])?;
     let ptr = root.as_ptr();
     // All calls use the same NUL-terminated drive root, never a volume label.
-    if !matches!(
-        unsafe { GetDriveTypeW(ptr) },
-        DRIVE_FIXED | DRIVE_REMOVABLE | DRIVE_CDROM
-    ) {
+    if !should_probe(unsafe { GetDriveTypeW(ptr) }, probe_media) {
         return None;
     }
     if unsafe {
@@ -90,4 +91,13 @@ fn restores_thread_error_mode_after_scan() {
     let result = collect();
     assert_eq!(unsafe { GetThreadErrorMode() }, before);
     result.unwrap();
+}
+
+#[test]
+fn fixed_drives_survive_error_mode_failure() {
+    assert!(should_probe(DRIVE_FIXED, false));
+    for kind in [DRIVE_REMOVABLE, DRIVE_CDROM] {
+        assert!(!should_probe(kind, false));
+        assert!(should_probe(kind, true));
+    }
 }

@@ -11,7 +11,7 @@ use macos::read_times;
 
 struct Times {
     cores: Vec<Option<Point>>,
-    average: Option<Point>,
+    average: Point,
 }
 
 pub async fn get_cpu_data_list(
@@ -23,7 +23,7 @@ pub async fn get_cpu_data_list(
         show_average_cpu,
         previous_cpu_times,
         previous_average_cpu_time,
-        |average| Ok(read_times(average)?),
+        || Ok(read_times()?),
     )
     .await
 }
@@ -32,32 +32,24 @@ async fn sample(
     show_average_cpu: bool,
     previous_cpu_times: &mut Vec<Point>,
     previous_average_cpu_time: &mut Option<Point>,
-    mut read: impl FnMut(bool) -> crate::error::Result<Times>,
+    mut read: impl FnMut() -> crate::error::Result<Times>,
 ) -> crate::error::Result<CpuHarvest> {
-    if !show_average_cpu {
-        *previous_average_cpu_time = None;
-    }
-    let mut current = read(show_average_cpu)?;
-    let cold_cores = previous_cpu_times.is_empty();
-    let cold_average = show_average_cpu && previous_average_cpu_time.is_none();
-    if cold_cores || cold_average {
-        // Enabling the average must not shorten the existing per-core interval.
+    let mut current = read()?;
+    if previous_cpu_times.is_empty() {
         let baseline = current;
         futures_timer::Delay::new(std::time::Duration::from_millis(100)).await;
-        current = read(show_average_cpu)?;
-        if cold_cores {
-            update_cpu_history(&baseline.cores, previous_cpu_times);
-        }
-        if cold_average {
-            *previous_average_cpu_time = baseline.average;
-        }
+        current = read()?;
+        update_cpu_history(&baseline.cores, previous_cpu_times);
+        *previous_average_cpu_time = Some(baseline.average);
     }
 
+    // Keep the average on the same interval as the cores even while hidden.
+    let past = previous_average_cpu_time.replace(current.average);
     let mut result = Vec::with_capacity(current.cores.len() + usize::from(show_average_cpu));
-    if let Some(now) = current.average {
+    if show_average_cpu {
         result.push(CpuData {
             data_type: CpuDataType::Avg,
-            cpu_usage: usage(previous_average_cpu_time.replace(now), now),
+            cpu_usage: usage(past, current.average),
         });
     }
     for (index, cpu_usage) in update_cpu_history(&current.cores, previous_cpu_times)
@@ -111,31 +103,25 @@ fn update_cpu_history(current: &[Option<Point>], previous: &mut Vec<Point>) -> V
 mod tests {
     use super::*;
     #[test]
-    fn enabling_average_warms_it_without_resetting_core_history() {
+    fn enabling_average_uses_the_same_interval_without_an_extra_read() {
         let mut cores = vec![(0., 0.)];
-        let mut average = Some((1., 10.));
+        let mut average = None;
+        let mut snapshots = [(10., 100.), (70., 300.)].into_iter();
+        let mut read = || {
+            let point = snapshots.next().expect("only one read per sample");
+            Ok(Times {
+                cores: vec![Some(point)],
+                average: point,
+            })
+        };
         futures::executor::block_on(async {
-            sample(false, &mut cores, &mut average, |_| {
-                Ok(Times {
-                    cores: vec![Some((10., 100.))],
-                    average: None,
-                })
-            })
-            .await
-            .unwrap();
-            assert!(average.is_none());
-            let mut snapshots = [(20., 200.), (70., 300.)].into_iter();
-            let result = sample(true, &mut cores, &mut average, |enabled| {
-                assert!(enabled);
-                let point = snapshots.next().unwrap();
-                Ok(Times {
-                    cores: vec![Some(point)],
-                    average: Some(point),
-                })
-            })
-            .await
-            .unwrap();
-            assert_eq!(result[0].cpu_usage, 50.);
+            let hidden = sample(false, &mut cores, &mut average, &mut read)
+                .await
+                .unwrap();
+            assert_eq!(hidden.len(), 1);
+            assert_eq!(average, Some((10., 100.)));
+            let result = sample(true, &mut cores, &mut average, read).await.unwrap();
+            assert_eq!(result[0].cpu_usage, 30.);
             assert_eq!(result[1].cpu_usage, 30.);
         });
     }

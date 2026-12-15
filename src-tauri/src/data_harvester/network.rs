@@ -25,15 +25,35 @@ pub struct NetworkHistory {
 }
 
 impl NetworkHistory {
+    #[cfg(any(not(target_os = "macos"), test))]
     pub fn sample(
         &mut self,
         counters: impl IntoIterator<Item = (String, u64, u64)>,
         now: std::time::Instant,
     ) -> NetworkHarvest {
+        self.sample_readings(
+            counters.into_iter().map(|(name, rx, tx)| (name, Some((rx, tx)))),
+            now,
+        )
+    }
+
+    fn sample_readings(
+        &mut self,
+        counters: impl IntoIterator<Item = (String, Option<(u64, u64)>)>,
+        now: std::time::Instant,
+    ) -> NetworkHarvest {
         use super::rates::bytes_per_second;
         let mut next = std::collections::HashMap::new();
         let mut data = NetworkHarvest::default();
-        for (name, rx, tx) in counters {
+        for (name, reading) in counters {
+            // An enumerated but unreadable interface keeps its last successful
+            // timestamp. An absent interface drops out of the next history.
+            let Some((rx, tx)) = reading else {
+                if let Some(previous) = self.interfaces.get(&name) {
+                    next.insert(name, *previous);
+                }
+                continue;
+            };
             if let Some(&(previous_rx, previous_tx, previous_time)) = self.interfaces.get(&name) {
                 let elapsed = now.saturating_duration_since(previous_time);
                 data.rx = data.rx.saturating_add(bytes_per_second(rx.saturating_sub(previous_rx), elapsed));
@@ -72,7 +92,7 @@ mod tests {
         let mut history = NetworkHistory::default();
         let now = Instant::now();
         history.sample([counter("a", 100)], now);
-        // No sample is committed during a failed enumeration.
+        // A completely failed poll leaves every baseline intact. Partial polls advance readable interfaces.
         let sample = history.sample([counter("a", 400), counter("b", 90000)], now + Duration::from_secs(3));
         assert_eq!(sample.rx, 100);
         let sample = history.sample([counter("a", 500)], now + Duration::from_secs(4));

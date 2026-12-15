@@ -3,53 +3,113 @@ use std::io;
 
 #[cfg(target_os = "windows")]
 pub(super) fn read() -> (Reading, Reading) {
+    (ram(), pagefiles())
+}
+
+#[cfg(target_os = "windows")]
+fn ram() -> Reading {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut status = MEMORYSTATUSEX {
         dwLength: size_of::<MEMORYSTATUSEX>() as u32,
         ..Default::default()
     };
-    // A single snapshot keeps available RAM and commit headroom consistent.
     if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 {
-        let err = io::Error::last_os_error();
-        return (Err(err.kind().into()), Err(err));
+        return Err(io::Error::last_os_error());
     }
-    readings(
-        status.ullTotalPhys,
-        status.ullAvailPhys,
-        status.ullTotalPageFile,
-        status.ullAvailPageFile,
-    )
+    let total = status.ullTotalPhys / 1024;
+    let used = total
+        .checked_sub(status.ullAvailPhys / 1024)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Inconsistent RAM counters"))?;
+    Ok((total, used))
 }
 
-fn readings(total: u64, available: u64, limit: u64, headroom: u64) -> (Reading, Reading) {
-    let ram = (total / 1024)
-        .checked_sub(available / 1024)
-        .map(|used| (total / 1024, used))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Inconsistent memory counters"));
-    // A disabled pagefile can leave the commit limit below physical RAM.
-    // Under heavy commit pressure the remaining headroom can also fall below available RAM.
-    let capacity = limit.saturating_sub(total);
-    let free = headroom.saturating_sub(available);
-    (
-        ram,
-        Ok((capacity / 1024, capacity.saturating_sub(free) / 1024)),
-    )
+#[derive(Default)]
+struct Pages {
+    total: u64,
+    used: u64,
+}
+
+impl Pages {
+    fn add(&mut self, total: u64, used: u64) -> Option<()> {
+        if used > total {
+            return None;
+        }
+        *self = Self {
+            total: self.total.checked_add(total)?,
+            used: self.used.checked_add(used)?,
+        };
+        Some(())
+    }
+
+    fn kib(&self, page_bytes: u32) -> Reading {
+        let scale = |pages: u64| {
+            pages
+                .checked_mul(u64::from(page_bytes))
+                .filter(|_| page_bytes != 0)
+                .map(|bytes| bytes / 1024)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid pagefile size"))
+        };
+        Ok((scale(self.total)?, scale(self.used)?))
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn pagefiles() -> Reading {
+    use windows_sys::Win32::System::{
+        ProcessStatus::{K32EnumPageFilesW, ENUM_PAGE_FILE_INFORMATION},
+        SystemInformation::{GetSystemInfo, SYSTEM_INFO},
+    };
+
+    // The synchronous enumerator supplies one record per pagefile. Keep the
+    // callback infallible across the ABI and reject invalid totals afterwards.
+    unsafe extern "system" fn accumulate(
+        context: *mut std::ffi::c_void,
+        info: *mut ENUM_PAGE_FILE_INFORMATION,
+        _name: *const u16,
+    ) -> i32 {
+        // The context points to our stack accumulator until enumeration returns.
+        let pages = unsafe { &mut *context.cast::<Option<Pages>>() };
+        let info = unsafe { &*info };
+        if let Some(counts) = pages {
+            if counts
+                .add(info.TotalSize as u64, info.TotalInUse as u64)
+                .is_none()
+            {
+                *pages = None;
+                return 0;
+            }
+        }
+        1
+    }
+
+    let mut pages = Some(Pages::default());
+    let ok = unsafe { K32EnumPageFilesW(Some(accumulate), std::ptr::from_mut(&mut pages).cast()) };
+    let pages = pages
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid pagefile counters"))?;
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut system = SYSTEM_INFO::default();
+    unsafe { GetSystemInfo(&mut system) };
+    pages.kib(system.dwPageSize)
 }
 
 #[test]
-fn estimates_commit_beyond_physical_memory_without_wrapping() {
-    let (ram, swap) = readings(16384, 4096, 24576, 10240);
-    assert_eq!(ram.unwrap(), (16, 12));
-    assert_eq!(swap.unwrap(), (8, 2));
+fn small_pagefile_reports_actual_usage_independent_of_commit_headroom() {
+    // A 64 MiB pagefile with only 1 MiB used, even if RAM exceeds the commit limit.
+    let mut pages = Pages::default();
+    pages.add(16384, 256).unwrap();
+    assert_eq!(pages.kib(4096).unwrap(), (65536, 1024));
+    pages.add(8192, 0).unwrap();
+    assert_eq!(pages.kib(4096).unwrap(), (98304, 1024));
 }
 
 #[test]
-fn disabled_pagefile_and_exhausted_commit_headroom_are_valid_samples() {
-    for limit in [12288, 16384] {
-        assert_eq!(readings(16384, 4096, limit, 5120).1.unwrap(), (0, 0));
-    }
-    let (ram, swap) = readings(16384, 4096, 24576, 3072);
-    assert_eq!(ram.unwrap(), (16, 12));
-    assert_eq!(swap.unwrap(), (8, 8));
-    assert_eq!(readings(16384, 4096, 24576, 16384).1.unwrap(), (8, 0));
+fn no_pagefiles_is_zero_but_invalid_counters_are_unavailable() {
+    let mut pages = Pages::default();
+    assert_eq!(pages.kib(4096).unwrap(), (0, 0));
+    assert!(pages.add(1, 2).is_none());
+    pages.add(u64::MAX, 0).unwrap();
+    assert!(pages.add(1, 0).is_none());
+    assert!(pages.kib(4096).is_err());
 }
