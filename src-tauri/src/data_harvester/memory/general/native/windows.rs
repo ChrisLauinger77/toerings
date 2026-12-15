@@ -85,15 +85,16 @@ fn finish_enumeration(pages: Option<Pages>, failure: Option<u32>, page_bytes: u3
     // Invalid records stop the callback and must never look like an empty enumeration.
     let pages = pages
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid pagefile counters"))?;
-    if let Some(code) = failure {
-        // EnumPageFilesW documents FALSE as failure. After a callback the
-        // accumulated records could be incomplete, even with NO_MORE_FILES.
-        if !pages.seen_record && matches!(code, ERROR_SUCCESS | ERROR_NO_MORE_FILES) {
-            return Ok((0, 0));
-        }
-        return Err(io::Error::from_raw_os_error(code as i32));
+    match failure {
+        None => pages.kib(page_bytes),
+        Some(ERROR_SUCCESS | ERROR_NO_MORE_FILES) if !pages.seen_record => Ok((0, 0)),
+        // After a callback the totals may be incomplete, even if Windows left
+        // the last error clear or reported NO_MORE_FILES.
+        Some(ERROR_SUCCESS) => Err(io::Error::other(
+            "K32EnumPageFilesW failed without setting an error code",
+        )),
+        Some(code) => Err(io::Error::from_raw_os_error(code as i32)),
     }
-    pages.kib(page_bytes)
 }
 
 #[cfg(target_os = "windows")]
@@ -181,8 +182,19 @@ fn empty_enumeration_fallback_requires_no_callback_and_a_known_status() {
 }
 
 #[test]
+fn pagefile_failure_without_a_code_has_a_descriptive_error() {
+    let mut pages = Some(Pages::default());
+    assert_eq!(invoke_callback(&mut pages, 16384, 256), 1);
+    let error = finish_enumeration(pages, Some(ERROR_SUCCESS), 4096).unwrap_err();
+    assert_eq!(error.raw_os_error(), None);
+    assert!(error.to_string().contains("K32EnumPageFilesW failed"));
+}
+
+#[test]
 fn failed_enumeration_never_publishes_partial_pagefile_totals() {
-    for code in [ERROR_SUCCESS, ERROR_NO_MORE_FILES] {
+    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+
+    for code in [ERROR_ACCESS_DENIED, ERROR_NO_MORE_FILES] {
         let mut pages = Some(Pages::default());
         assert_eq!(invoke_callback(&mut pages, 16384, 256), 1);
         assert_eq!(
@@ -204,6 +216,7 @@ fn empty_totals_are_zero_and_byte_conversion_checks_overflow() {
 
 #[cfg(target_os = "windows")]
 #[test]
+#[ignore = "Requires PowerShell and access to Win32_PageFileUsage through CIM"]
 fn windows_pagefiles_match_the_running_host() {
     use std::{process::Command, time::Duration};
 

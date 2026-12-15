@@ -37,7 +37,7 @@ The current repository passes the local checks that do not require another opera
 - `npm run lint`: passes.
 - `npm test`: all 34 frontend and release tests pass.
 - `npm run build`: passes.
-- `cargo test --locked --manifest-path src-tauri/Cargo.toml`: all 65 Rust tests pass on Linux.
+- `cargo test --locked --manifest-path src-tauri/Cargo.toml`: all 66 Rust tests pass on Linux.
 
 The merged reliability and maintenance PRs [#77](https://github.com/ChrisLauinger77/toerings/pull/77) through [#82](https://github.com/ChrisLauinger77/toerings/pull/82) passed the CI matrix in use at the time, which included Ubuntu 22.04 x86_64. The current matrix uses Ubuntu 24.04 x86_64 and retains the macOS arm64, macOS Universal, and Windows x64 targets.
 
@@ -83,9 +83,10 @@ by the system page size. A successful enumeration without pagefiles produces zer
 If enumeration fails without invoking the callback, a cleared last error or `ERROR_NO_MORE_FILES`
 also yields zero used and total. Other errors leave swap unavailable without discarding the RAM
 sample. A failed enumeration after a callback discards the potentially incomplete totals.
-Tests cover these statuses, a zero-size record and callback failure on overflow. A Windows
-host test uses PowerShell and `Win32_PageFileUsage` to check whether the native result matches
-the presence or absence of active pagefiles. Each run covers the host's current configuration.
+If Windows supplies no error code in that case, the diagnostic names the failed API.
+Default tests cover these statuses, a zero-size record and callback failure on overflow.
+The native smoke test still reads swap on Windows. The separate PowerShell and CIM comparison
+is opt-in. The CI and release workflows skip it.
 
 For native comparisons, keep the same set of mounts and interfaces across builds.
 
@@ -101,7 +102,7 @@ For native comparisons, keep the same set of mounts and interfaces across builds
   disk name may have leading slashes. Verify that SSH and cloud mounts are excluded.
 - On Windows, compare swap with the summed current and allocated sizes from
   `Get-CimInstance Win32_PageFileUsage`. Check a small pagefile, high commit pressure and no pagefile.
-  Run `cargo test --locked --manifest-path src-tauri/Cargo.toml windows_pagefiles_match_the_running_host -- --nocapture`
+  Run `cargo test --locked --manifest-path src-tauri/Cargo.toml windows_pagefiles_match_the_running_host -- --ignored --nocapture`
   on hosts with and without active pagefiles to record the count and reported capacity.
   Empty removable drives should produce no modal dialogs. Verify drive letters and volume GUIDs
   and check that used space reflects the caller's quota even when the volume has more space free.
