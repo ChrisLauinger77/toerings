@@ -1,3 +1,5 @@
+import { saturatedPush } from "./utils"
+
 export const emptyMemory = (): MemData => ({
   mem_total_in_kib: 0,
   mem_used_in_kib: 0,
@@ -9,8 +11,12 @@ export function finiteValue(value: number | null | undefined): number | null {
 }
 
 export function normalizeData(data: Data) {
+  // The aggregate is optional and must not occupy a core ring or add to the load.
+  const cores = data.cpu
+    ?.filter(cpu => cpu.data_type !== "Avg")
+    .map(cpu => ({ ...cpu, cpu_usage: finiteValue(cpu.cpu_usage) ?? 0 }))
   return {
-    cpu: data.cpu?.map(cpu => ({ ...cpu, cpu_usage: finiteValue(cpu.cpu_usage) ?? 0 })) ?? [],
+    cpu: cores ?? [],
     processes: data.list_of_processes ?? [],
     temperatures: data.temperature_sensors ?? [],
     memory: data.memory ?? emptyMemory(),
@@ -19,24 +25,33 @@ export function normalizeData(data: Data) {
     cpuAvailable: data.cpu !== null,
     memoryAvailable: data.memory !== null,
     swapAvailable: data.swap !== null,
-    cpuLoad: data.cpu
-      ? data.cpu.reduce((sum, cpu) => sum + (finiteValue(cpu.cpu_usage) ?? 0), 0) / 100
-      : null,
+    cpuLoad: cores ? cores.reduce((sum, cpu) => sum + cpu.cpu_usage, 0) / 100 : null,
     memoryPercent: finiteValue(data.memory?.use_percent),
     read:
       data.list_of_processes?.reduce((sum, process) => sum + process.read_bytes_per_sec, 0) ?? null,
     write:
       data.list_of_processes?.reduce((sum, process) => sum + process.write_bytes_per_sec, 0) ??
       null,
+    networkPartial: data.network?.partial ?? false,
     rx: data.network?.rx ?? null,
     tx: data.network?.tx ?? null
   }
 }
 
-export function collectionStatus(data: Data): "starting" | "stale" | "partial" | "ready" {
+export function updateNetworkData(
+  { rx, tx }: { rx: Array<number | null>; tx: Array<number | null> },
+  sample: ReturnType<typeof normalizeData>,
+  limit: number
+) {
+  saturatedPush(rx, sample.rx, limit)
+  saturatedPush(tx, sample.tx, limit)
+  return { rx, tx, partial: sample.networkPartial }
+}
+
+export function collectionStatus(data: Data) {
   if (data.failed || data.age_ms > 5000) return "stale"
   if (data.sequence === 0) return "starting"
-  return [
+  const missing = [
     data.cpu,
     data.memory,
     data.swap,
@@ -45,8 +60,8 @@ export function collectionStatus(data: Data): "starting" | "stale" | "partial" |
     data.disks,
     data.temperature_sensors
   ].some(value => value === null)
-    ? "partial"
-    : "ready"
+  if (missing) return "partial"
+  return data.network?.partial ? "networkPartial" : "ready"
 }
 
 export function uniqueDisks(disks: DiskData[]): DiskData[] {

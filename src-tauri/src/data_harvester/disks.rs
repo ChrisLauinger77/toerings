@@ -1,14 +1,11 @@
-//! Data collection for disk capacity and usage.
-//!
-//! For Linux, macOS, and Windows, this is handled by heim. For FreeBSD there is a custom
-//! implementation.
+//! Disk capacity and usage by physical mount.
 
 use serde::Serialize;
 
 cfg_if::cfg_if! {
     if #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))] {
-        pub mod heim;
-        pub use self::heim::*;
+        pub mod native;
+        pub use self::native::*;
     } else if #[cfg(target_os = "freebsd")] {
         pub mod freebsd;
         pub use self::freebsd::*;

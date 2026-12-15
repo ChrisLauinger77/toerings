@@ -28,7 +28,10 @@ const missing = {
   disks: null
 }
 const full = {
-  cpu: Array.from({ length: cpuCount }, (_, index) => ({ cpu_usage: 20 + (index % 80) })),
+  cpu: Array.from({ length: cpuCount }, (_, index) => ({
+    data_type: { Cpu: index },
+    cpu_usage: 20 + (index % 80)
+  })),
   memory: { mem_total_in_kib: 8 * 1024 ** 2, mem_used_in_kib: 4 * 1024 ** 2, use_percent: 50 },
   swap: { mem_total_in_kib: 0, mem_used_in_kib: 0, use_percent: null },
   network: { rx: 1024 ** 2, tx: 512 * 1024 },
@@ -52,6 +55,7 @@ mockIPC(
       if (mode === "rejected") throw new Error("simulated IPC outage")
       return {
         ...(mode === "missing" ? missing : full),
+        ...(mode === "network-partial" ? { network: { ...full.network, partial: true } } : {}),
         sequence: ++sequence,
         failed: false,
         age_ms: mode === "stale" ? 6000 : 0,

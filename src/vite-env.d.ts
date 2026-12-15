@@ -3,6 +3,7 @@
 /// <reference types="vite/client" />
 
 interface CPUData {
+  data_type: "Avg" | { Cpu: number }
   cpu_usage: number
 }
 
@@ -32,6 +33,7 @@ interface MemData {
 }
 
 interface NetData {
+  partial?: boolean
   rx: number
   tx: number
 }

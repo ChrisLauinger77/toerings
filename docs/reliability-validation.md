@@ -20,7 +20,7 @@ These findings were confirmed during the reliability work in PR #77. The table r
 | P2       | Network bits are displayed as bytes; subtracting aggregate interface counters creates spikes or masks traffic during adapter changes.                                                    | `network.rs` and its platform collectors: byte units and per-interface successful-sample baselines. Tests cover units, delayed samples, additions, removals, and resets.                                                                                                                                                                                                                    |
 | P2       | Linux truncates I/O intervals to whole seconds; sysinfo interval totals are exposed as per-second rates. PID reuse or missing I/O readings contaminate baselines.                        | `rates.rs`, process collectors: fractional elapsed time, Linux start-time identity, reset/missing-baseline handling. Native tests cover counter rollback, identity changes, unavailable readings, and fractional intervals.                                                                                                                                                                 |
 | P2       | `/proc/stat` parsing treats the `cpu` prefix as the first counter.                                                                                                                       | `processes/linux.rs`: validate and consume the label, parse actual counter columns, retain steal and avoid double-counting guest time. Fixtures use real line shape, including malformed input.                                                                                                                                                                                             |
-| P2       | Positional zip truncates CPU histories permanently after topology changes; large ring stacks produce invalid radii.                                                                      | `cpu/heim.rs`, `ArcStack.svelte`, `lib/utils.ts`: resize/rebaseline history on topology changes, scale geometry only when needed. Tests cover shrink/grow, missing counters, resets, and 1–128 CPUs.                                                                                                                                                                                        |
+| P2       | Positional zip truncates CPU histories permanently after topology changes; large ring stacks produce invalid radii.                                                                      | `cpu/native.rs`, `ArcStack.svelte`, `lib/utils.ts`: resize/rebaseline history on topology changes, scale geometry only when needed. Tests cover shrink/grow, missing counters, resets, and 1–128 CPUs.                                                                                                                                                                                        |
 | P2       | A missing, malformed, or disappearing Linux sensor invalidates valid peers; missing hwmon can suppress thermal fallback.                                                                 | `temperature/linux.rs`: isolate optional device metadata and individual read failures, reject nonfinite values, preserve valid peers and thermal fallback. Three filesystem-fixture tests also preserve sleeping-device semantics.                                                                                                                                                          |
 | P2       | macOS `ps` fallback can fail the whole process list, parse rows incorrectly, or block collection indefinitely.                                                                           | `processes/macos.rs`, `macos_freebsd.rs`, `ps.rs`, `utils/process.rs`: skip an empty fallback, use the absolute utility path and fixed locale, enforce timeout/output limits and child reaping, validate rows independently, and retain primary results on failure. Parser/subprocess tests run across CI, and macOS verifies that the fallback reads a live process. The former custom `kinfo_proc` ABI fallback was removed with unused parent-PID telemetry. |
 | P2       | Deduplicating disks by used capacity hides unrelated volumes.                                                                                                                            | `lib/telemetry.ts`: identity uses device and mount point; capacity changes do not affect identity. Regression keeps equal-capacity volumes distinct.                                                                                                                                                                                                                                        |
@@ -35,15 +35,77 @@ The current repository passes the local checks that do not require another opera
 
 - `npm run check`: zero errors and warnings.
 - `npm run lint`: passes.
-- `npm test`: all 31 frontend and release tests pass.
+- `npm test`: all 34 frontend and release tests pass.
 - `npm run build`: passes.
-- `cargo test --locked --manifest-path src-tauri/Cargo.toml`: all 34 Rust tests pass on Linux.
+- `cargo test --locked --manifest-path src-tauri/Cargo.toml`: all 66 Rust tests pass on Linux.
 
 The merged reliability and maintenance PRs [#77](https://github.com/ChrisLauinger77/toerings/pull/77) through [#82](https://github.com/ChrisLauinger77/toerings/pull/82) passed the CI matrix in use at the time, which included Ubuntu 22.04 x86_64. The current matrix uses Ubuntu 24.04 x86_64 and retains the macOS arm64, macOS Universal, and Windows x64 targets.
 
 Each matrix job performs a clean `npm ci`, the frontend checks/tests/build, locked Rust tests, and a locked Tauri build. Linux repacks the AppImage, generates its `.AppImage.zsync` companion, inspects the Debian, RPM, and AppImage bundles, and smoke-tests the Debian and AppImage under Xvfb. macOS verifies the strict ad-hoc app signature, and Windows performs a ten-second executable startup smoke test and creates the NSIS and portable bundles.
 
 These checks establish compilation, unit/regression behavior, package structure, signatures where configured, and limited startup survival. They do not claim interactive GUI behavior, native menu appearance, compositor-specific behavior, suspend/resume recovery, or long-running telemetry correctness.
+
+## Native collector migration
+
+The native collector smoke test reads RAM, swap and disk enumeration on all three supported
+desktop platforms, plus CPU and the first network sample on Linux and macOS. A Linux container may
+expose only virtual mounts. Synthetic tests cover CPU average toggling, partial and complete
+interface failures, Windows disk quotas and zero, small and multiple pagefiles.
+
+Linux and macOS keep the average CPU baseline current while the average is disabled. On macOS,
+changes in core count reset the summed average and per-core baselines together. Linux uses
+the kernel's independent aggregate. A malformed aggregate leaves valid per-core readings intact
+and keeps a zero placeholder in the average slot when the average is enabled. The frontend
+excludes the optional `Avg` entry from both the core rings and the sum used for CPU load.
+
+On Linux, ToeRings reads `/proc/self/mounts` as bytes and decodes kernel escapes once. Device
+resolution and disk capacity lookups use the original path bytes. Only display labels replace
+invalid UTF-8 with `�`. Tests check capacity on directories with spaces and non-UTF-8 names,
+preserve other disks and distinguish an escaped space from a literal `\040` in a filename.
+
+On macOS, network rates use the elapsed time between successful reads for each interface name
+and index, even if a poll runs late. Only interfaces with failed queries have a recovery limit.
+Counters remain usable through five seconds after the first failed query, even after a long
+pause before that failure. Repeated failures do not extend the window. Removed, replaced or
+expired interfaces start a new baseline. A partial sample advances the readable counters.
+An interface can disappear between enumeration and the counter query. When the only failures
+are `ENOENT` or `ENXIO` on interfaces without usable counters, ToeRings checks the list once
+more. It suppresses the warning only if the refreshed list omits every affected name and index
+pair. A failed recheck or a still-listed interface keeps the warning visible, including on the
+first poll and after counter expiry. Other unavailable sources take priority in the banner.
+
+Failed initial enumeration leaves the sample unavailable and history unchanged. If every query fails,
+the sample is unavailable and the failed interfaces follow the same expiry rule. A successful
+empty enumeration clears the history.
+
+Windows reports the sum of current pagefile usage and capacity from `K32EnumPageFilesW`, scaled
+by the system page size. A successful enumeration without pagefiles produces zero used and total.
+If enumeration fails without invoking the callback, a cleared last error or `ERROR_NO_MORE_FILES`
+also yields zero used and total. Other errors leave swap unavailable without discarding the RAM
+sample. A failed enumeration after a callback discards the potentially incomplete totals.
+If Windows supplies no error code in that case, the diagnostic names the failed API.
+Default tests cover these statuses, a zero-size record and callback failure on overflow.
+The native smoke test still reads swap on Windows. The separate PowerShell and CIM comparison
+is opt-in. The CI and release workflows skip it.
+
+For native comparisons, keep the same set of mounts and interfaces across builds.
+
+- Linux uses `/proc/stat`, `/proc/net/dev` and `/proc/meminfo`. Check CPU hotplug, a disappearing
+  interface and an encrypted disk. Reserved filesystem blocks must stay out of used space.
+- On both Mac architectures, compare active plus wired pages against `vm_stat`, swap against
+  `sysctl vm.swapusage` and cumulative interface counters against `netstat -ib`. Check APFS and
+  FAT mounts, low-priority CPU workloads, nonzero swap, VPN transitions and stable Mach resource
+  usage during a long run. On macOS 15.4 or newer, compare `mount` output for FSKit-mounted FAT32
+  and exFAT media with the collected paths. Record the source and flags. ToeRings requires a local
+  `lifs` mount and a block device under `/dev`. It accepts a BSD disk name, a device path or a
+  `fat`, `msdos` or `exfat` URL identifying that disk. The scheme is case-insensitive and the
+  disk name may have leading slashes. Verify that SSH and cloud mounts are excluded.
+- On Windows, compare swap with the summed current and allocated sizes from
+  `Get-CimInstance Win32_PageFileUsage`. Check a small pagefile, high commit pressure and no pagefile.
+  Run `cargo test --locked --manifest-path src-tauri/Cargo.toml windows_pagefiles_match_the_running_host -- --ignored --nocapture`
+  on hosts with and without active pagefiles to record the count and reported capacity.
+  Empty removable drives should produce no modal dialogs. Verify drive letters and volume GUIDs
+  and check that used space reflects the caller's quota even when the volume has more space free.
 
 ## Linux X11 startup follow-up
 
@@ -84,7 +146,14 @@ The build matrix is established and passing; it is no longer an outstanding vali
 4. Verify production CSP permits Tauri IPC, appearance controls, local fonts, charts, and native external-IP lookup. In development verify HMR too. Mounted names containing HTML must remain text. CSP uses inline styles because the current components and charts need dynamic styling; scripts have no unsafe-inline/unsafe-eval allowance.
 5. In an authorized release failure exercise, re-run a failed `publish-release` job after approval, including replacing an already uploaded draft asset. Candidate reruns are rejected before tagging. The mocked regressions validate the rules, but not a deliberately failed live release. Before publication, confirm that the candidate contains the exact asset set defined in [the release script](../.github/scripts/release.cjs), including the `.AppImage.zsync` companion, plus `SHA256SUMS`. Confirm that every listed digest matches and that downstream jobs run after publication. Published releases and old drafts without the source marker are deliberately refused. Adopting such a draft requires explicit review.
 
-For manual frontend testing, run `npm run dev` and open `/tests/browser.html?cpus=128&height=600`. This page uses Tauri's mock transport and never calls the external-IP service. It exposes `fixture.setMode("missing" | "rejected" | "stale" | "ready")`, `fixture.requests()`, and `fixture.stop()` in browser developer tools. Verify recovery, scrolling, escaped tooltip text, and no new polling after unmount. This supplements native testing; it does not simulate a compositor or WebKit/WebView2 IPC.
+For manual frontend testing, run `npm run dev` and open `/tests/browser.html?cpus=128&height=600`.
+This page uses Tauri's mock transport and never calls the external-IP service. In browser developer
+tools, run `fixture.setMode("network-partial")`. Check that the rates remain visible, the banner
+indicates incomplete rates and the tooltip explains that some interfaces could not be read.
+Run `fixture.setMode("ready")` and verify that both warnings clear on the next poll.
+The fixture also supports `"missing"`, `"rejected"` and `"stale"` modes,
+`fixture.requests()` and `fixture.stop()`. Verify recovery, scrolling, escaped tooltip text and no
+new polling after unmount. Native compositor behavior and WebKit/WebView2 IPC require separate tests.
 
 ## Deliberately unchanged and remaining limits
 

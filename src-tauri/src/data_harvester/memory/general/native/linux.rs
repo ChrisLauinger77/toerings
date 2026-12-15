@@ -3,41 +3,83 @@
 use std::io;
 
 #[cfg(target_os = "linux")]
-pub(super) async fn read_meminfo(path: &std::path::Path) -> io::Result<(u64, u64)> {
-    parse_meminfo(&smol::fs::read_to_string(path).await?)
+pub(super) async fn read_meminfo(path: &std::path::Path) -> (super::Reading, super::Reading) {
+    match smol::fs::read_to_string(path).await {
+        Ok(text) => (parse_meminfo(&text), parse_swap(&text)),
+        Err(err) => (Err(err.kind().into()), Err(err)),
+    }
 }
 
 fn invalid_data(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-fn parse_meminfo(meminfo: &str) -> io::Result<(u64, u64)> {
-    const LABELS: [&str; 6] = [
-        "MemTotal", "MemFree", "Buffers", "Cached", "Shmem", "SReclaimable",
-    ];
-    let mut values = [None; 6];
+fn counters<const N: usize>(meminfo: &str, labels: [&str; N]) -> io::Result<[Option<u64>; N]> {
+    let mut values = [None; N];
     for line in meminfo.lines() {
         let Some((label, value)) = line.split_once(':') else {
             continue;
         };
-        let Some(index) = LABELS.iter().position(|expected| *expected == label) else {
+        let Some(index) = labels.iter().position(|expected| *expected == label) else {
             continue;
         };
         if values[index].is_some() {
-            return Err(invalid_data("duplicate RAM counter"));
+            return Err(invalid_data("duplicate memory counter"));
         }
         let mut fields = value.split_whitespace();
         let number = fields
             .next()
             .and_then(|number| number.parse::<u64>().ok())
-            .ok_or_else(|| invalid_data("invalid RAM counter"))?;
+            .ok_or_else(|| invalid_data("invalid memory counter"))?;
         if fields.next() != Some("kB") || fields.next().is_some() {
-            return Err(invalid_data("invalid RAM counter unit or trailing data"));
+            return Err(invalid_data("invalid memory counter unit or trailing data"));
         }
         values[index] = Some(number);
     }
 
-    let [Some(total), Some(free), Some(buffers), Some(cached), Some(shmem), Some(reclaimable)] = values
+    Ok(values)
+}
+
+fn parse_swap(meminfo: &str) -> super::Reading {
+    let [Some(total), Some(free)] = counters(meminfo, ["SwapTotal", "SwapFree"])? else {
+        return Err(invalid_data("missing swap counter"));
+    };
+    Ok((
+        total,
+        total
+            .checked_sub(free)
+            .ok_or_else(|| invalid_data("invalid free swap"))?,
+    ))
+}
+
+#[test]
+fn swap_is_independent_of_ram_and_allows_zero() {
+    assert_eq!(
+        parse_swap("SwapTotal: 20 kB\nSwapFree: 3 kB").unwrap(),
+        (20, 17)
+    );
+    assert_eq!(
+        parse_swap("SwapTotal: 0 kB\nSwapFree: 0 kB").unwrap(),
+        (0, 0)
+    );
+    assert!(parse_swap("SwapTotal: 4 kB\nSwapFree: 5 kB").is_err());
+    assert!(parse_swap("SwapTotal: 0 kB").is_err());
+}
+
+fn parse_meminfo(meminfo: &str) -> super::Reading {
+    let values = counters(
+        meminfo,
+        [
+            "MemTotal",
+            "MemFree",
+            "Buffers",
+            "Cached",
+            "Shmem",
+            "SReclaimable",
+        ],
+    )?;
+    let [Some(total), Some(free), Some(buffers), Some(cached), Some(shmem), Some(reclaimable)] =
+        values
     else {
         return Err(invalid_data("missing RAM counter"));
     };
@@ -168,7 +210,7 @@ mod tests {
         let fixture = Fixture(directory);
         let path = fixture.0.join("meminfo");
         std::fs::write(&path, VALID).unwrap();
-        let read = || futures::executor::block_on(read_meminfo(&path));
+        let read = || futures::executor::block_on(read_meminfo(&path)).0;
         assert_eq!(read().unwrap(), (1000, 660));
         std::fs::write(&path, "MemTotal: 1000 kB\n").unwrap();
         assert_eq!(read().unwrap_err().kind(), io::ErrorKind::InvalidData);

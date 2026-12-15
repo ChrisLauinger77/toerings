@@ -1,7 +1,5 @@
 //! Data collection for temperature metrics.
-//!
-//! For Linux and macOS, this is handled by Heim.
-//! For Windows, this is handled by sysinfo.
+//! Linux reads sysfs. macOS and FreeBSD use sysinfo. Windows reports no sensors.
 
 cfg_if::cfg_if! {
     if #[cfg(target_os = "linux")] {

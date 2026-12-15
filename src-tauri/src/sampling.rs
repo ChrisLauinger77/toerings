@@ -149,7 +149,7 @@ mod tests {
                 memory: Some(MemHarvest {
                     mem_total_in_kib: 1024, mem_used_in_kib: 512, use_percent: Some(50.0),
                 }),
-                network: Some(NetworkHarvest { rx: 1000, tx: 2000 }),
+                network: Some(NetworkHarvest { rx: 1000, tx: 2000, partial: false }),
                 list_of_processes: Some(vec![ProcessHarvest {
                     pid: 42,
                     name: "worker".into(),
