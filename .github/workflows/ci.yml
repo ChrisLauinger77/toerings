@@ -15,6 +15,7 @@ on:
   workflow_dispatch:
   schedule:
     - cron: "1 1 1 * *"
+      timezone: "Europe/Berlin"
 
 jobs:
   build-tauri:
